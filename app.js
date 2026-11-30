@@ -1,0 +1,2407 @@
+'use strict';
+
+/* ============================================================
+   ДентПульс — учёт смен, снимков и зуботехнических шаблонов
+   Vanilla JS · localStorage · iPhone-first PWA
+   ============================================================ */
+
+/* ---------- утилиты ---------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[ch]));
+
+const nf = new Intl.NumberFormat('ru-RU');
+const pad2 = (n) => String(n).padStart(2, '0');
+const clamp = (n, min = 0, max = 1) => Math.min(max, Math.max(min, Number(n) || 0));
+const num = (value, fallback = 0) => {
+  const parsed = parseFloat(String(value ?? '').replace(/\s/g, '').replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+
+const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const DOW = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+const DOW_FULL = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
+
+const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseDay = (iso) => {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+};
+const todayISO = () => isoDate(new Date());
+const ymOf = (iso) => String(iso).slice(0, 7);
+const currentYm = () => ymOf(todayISO());
+const daysInMonth = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+};
+const monthTitle = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+};
+const dateLabel = (iso) => {
+  const d = parseDay(iso);
+  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`;
+};
+const weekday = (iso) => DOW[parseDay(iso).getDay()];
+
+function relativeDate(iso) {
+  const today = todayISO();
+  if (iso === today) return 'Сегодня';
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  if (iso === isoDate(y)) return 'Вчера';
+  return `${dateLabel(iso)}, ${weekday(iso)}`;
+}
+
+const toMin = (t) => {
+  const [h, m] = String(t || '0:0').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+};
+
+function fmtHMS(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+}
+
+function fmtH(hours) {
+  const totalMin = Math.round((Number(hours) || 0) * 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (!h) return m ? `${m} м` : '0 ч';
+  if (!m) return `${h} ч`;
+  return `${h} ч ${pad2(m)} м`;
+}
+
+function fmtHShort(hours) {
+  const h = Number(hours) || 0;
+  if (!h) return '0 ч';
+  return `${h.toFixed(h >= 10 ? 0 : 1).replace('.', ',')} ч`;
+}
+
+function fmtDateTime(iso) {
+  const d = new Date(iso);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+const money = (value) => `${nf.format(Math.round(Number(value) || 0))} ${state.settings.currency}`;
+
+function compact(value) {
+  const n = Math.round(Number(value) || 0);
+  if (!n) return '';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace('.', ',')}м`;
+  if (n >= 100000) return `${Math.round(n / 1000)}к`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace('.', ',')}к`;
+  return String(n);
+}
+
+/** Русские склонения: plural(3, ['снимок', 'снимка', 'снимков']) */
+function plural(n, forms) {
+  const abs = Math.abs(Number(n) || 0);
+  const tail100 = abs % 100;
+  const tail10 = abs % 10;
+  if (tail100 > 10 && tail100 < 20) return forms[2];
+  if (tail10 > 1 && tail10 < 5) return forms[1];
+  if (tail10 === 1) return forms[0];
+  return forms[2];
+}
+
+const shotsWord = (n) => plural(n, ['снимок', 'снимка', 'снимков']);
+const shiftsWord = (n) => plural(n, ['смена', 'смены', 'смен']);
+const ordersWord = (n) => plural(n, ['заказ', 'заказа', 'заказов']);
+const daysWord = (n) => plural(n, ['день', 'дня', 'дней']);
+
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 5) return 'Доброй ночи';
+  if (h < 12) return 'Доброе утро';
+  if (h < 18) return 'Добрый день';
+  return 'Добрый вечер';
+}
+
+/* ---------- состояние ---------- */
+
+const STORAGE_KEY = 'dentpulse.v1';
+
+const DEFAULT_PRESETS = [
+  { id: 'p1', name: 'Хирургический шаблон', price: 1500 },
+  { id: 'p2', name: 'Навигационный шаблон', price: 2200 },
+  { id: 'p3', name: 'Шаблон под имплант', price: 1800 },
+  { id: 'p4', name: 'Каппа / ретейнер', price: 900 },
+];
+
+function defaultSettings() {
+  return {
+    userName: '',
+    currency: '₽',
+    hourlyRate: 450,
+    priceKlt: 250,
+    priceRvg: 150,
+    goalHours: 160,
+    goalMoney: 60000,
+    theme: 'dark',
+    accent: 'mint',
+    presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
+    onboarded: false,
+  };
+}
+
+function defaultState() {
+  return {
+    v: 1,
+    settings: defaultSettings(),
+    shifts: [],
+    shots: [],
+    orders: [],
+    activeShift: null,
+  };
+}
+
+function normalizeState(raw) {
+  const base = defaultState();
+  if (!raw || typeof raw !== 'object') return base;
+
+  const next = { ...base, ...raw };
+  next.settings = { ...base.settings, ...(raw.settings || {}) };
+  next.settings.hourlyRate = Math.max(0, Number(next.settings.hourlyRate) || 0);
+  next.settings.priceKlt = Math.max(0, Number(next.settings.priceKlt) || 0);
+  next.settings.priceRvg = Math.max(0, Number(next.settings.priceRvg) || 0);
+  next.settings.goalHours = Math.max(1, Number(next.settings.goalHours) || 160);
+  next.settings.goalMoney = Math.max(0, Number(next.settings.goalMoney) || 0);
+  next.settings.currency = String(next.settings.currency || '₽').slice(0, 4);
+  if (!Array.isArray(next.settings.presets) || !next.settings.presets.length) {
+    next.settings.presets = DEFAULT_PRESETS.map((p) => ({ ...p }));
+  } else {
+    next.settings.presets = next.settings.presets
+      .filter((p) => p && p.name)
+      .map((p) => ({ id: p.id || uid(), name: String(p.name).slice(0, 60), price: Math.max(0, Number(p.price) || 0) }));
+  }
+
+  next.shifts = (Array.isArray(raw.shifts) ? raw.shifts : [])
+    .filter((s) => s && /^\d{4}-\d{2}-\d{2}$/.test(s.date || '') && /^\d{1,2}:\d{2}$/.test(s.start || '') && /^\d{1,2}:\d{2}$/.test(s.end || ''))
+    .map((s) => ({
+      id: s.id || uid(),
+      date: s.date,
+      start: s.start,
+      end: s.end,
+      breakMin: Math.max(0, Number(s.breakMin) || 0),
+      rate: Number.isFinite(Number(s.rate)) ? Number(s.rate) : null,
+      note: String(s.note || '').slice(0, 140),
+    }));
+
+  next.shots = (Array.isArray(raw.shots) ? raw.shots : [])
+    .filter((s) => s && (s.type === 'klt' || s.type === 'rvg') && !Number.isNaN(new Date(s.ts).getTime()))
+    .map((s) => ({
+      id: s.id || uid(),
+      ts: s.ts,
+      type: s.type,
+      price: Math.max(0, Number(s.price) || 0),
+    }));
+
+  next.orders = (Array.isArray(raw.orders) ? raw.orders : [])
+    .filter((o) => o && o.name)
+    .map((o) => ({
+      id: o.id || uid(),
+      name: String(o.name).slice(0, 80),
+      patient: String(o.patient || '').slice(0, 60),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(o.date || '') ? o.date : todayISO(),
+      qty: Math.max(1, Number(o.qty) || 1),
+      price: Math.max(0, Number(o.price) || 0),
+      status: ['work', 'done', 'paid'].includes(o.status) ? o.status : 'work',
+      note: String(o.note || '').slice(0, 160),
+      createdAt: o.createdAt || new Date().toISOString(),
+    }));
+
+  if (raw.activeShift && raw.activeShift.start && !Number.isNaN(new Date(raw.activeShift.start).getTime())) {
+    next.activeShift = {
+      start: raw.activeShift.start,
+      rate: Number.isFinite(Number(raw.activeShift.rate)) ? Number(raw.activeShift.rate) : null,
+      breaks: (Array.isArray(raw.activeShift.breaks) ? raw.activeShift.breaks : [])
+        .filter((b) => b && b.start)
+        .map((b) => ({ start: b.start, end: b.end || null })),
+    };
+  } else {
+    next.activeShift = null;
+  }
+
+  return next;
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return normalizeState(JSON.parse(raw));
+  } catch (err) {
+    console.warn('Не удалось прочитать данные', err);
+    return null;
+  }
+}
+
+let state = loadState() || defaultState();
+const params = new URLSearchParams(location.search);
+let demoMode = params.has('demo');
+
+const ui = {
+  view: 'overview',
+  month: params.get('month') && /^\d{4}-\d{2}$/.test(params.get('month')) ? params.get('month') : currentYm(),
+  filter: 'all',
+};
+
+function save() {
+  if (demoMode) return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось сохранить данные: хранилище переполнено', 'err');
+  }
+}
+
+/* ---------- расчёты ---------- */
+
+function shiftHours(shift) {
+  let mins = toMin(shift.end) - toMin(shift.start);
+  if (mins < 0) mins += 24 * 60;
+  if (mins === 0) mins = 0;
+  mins -= Math.max(0, Number(shift.breakMin) || 0);
+  return Math.max(0, mins / 60);
+}
+
+const shiftRate = (shift) => (Number.isFinite(Number(shift.rate)) && Number(shift.rate) >= 0 ? Number(shift.rate) : state.settings.hourlyRate);
+const shiftMoney = (shift) => shiftHours(shift) * shiftRate(shift);
+
+function activeElapsed(now = Date.now()) {
+  const a = state.activeShift;
+  if (!a) return 0;
+  let ms = now - new Date(a.start).getTime();
+  for (const b of a.breaks || []) {
+    const bs = new Date(b.start).getTime();
+    const be = b.end ? new Date(b.end).getTime() : now;
+    ms -= Math.max(0, be - bs);
+  }
+  return Math.max(0, ms);
+}
+
+function isPaused() {
+  return !!state.activeShift && (state.activeShift.breaks || []).some((b) => !b.end);
+}
+
+function activeBreakMs(now = Date.now()) {
+  if (!state.activeShift) return 0;
+  return (state.activeShift.breaks || []).reduce((sum, b) => {
+    const bs = new Date(b.start).getTime();
+    const be = b.end ? new Date(b.end).getTime() : now;
+    return sum + Math.max(0, be - bs);
+  }, 0);
+}
+
+function localDateOf(ts) {
+  return isoDate(new Date(ts));
+}
+
+function monthStats(ym) {
+  const out = {
+    hours: 0, shiftMoney: 0, days: new Set(), shiftCount: 0,
+    klt: 0, rvg: 0, shotMoney: 0, ordersMoney: 0, ordersCount: 0,
+    workCount: 0, paidOrders: 0, totalMoney: 0,
+  };
+
+  for (const s of state.shifts) {
+    if (ymOf(s.date) !== ym) continue;
+    const h = shiftHours(s);
+    out.hours += h;
+    out.shiftMoney += h * shiftRate(s);
+    out.shiftCount += 1;
+    out.days.add(s.date);
+  }
+
+  if (state.activeShift && ym === currentYm()) {
+    const h = activeElapsed() / 3600000;
+    out.hours += h;
+    out.shiftMoney += h * (Number(state.activeShift.rate) || state.settings.hourlyRate);
+    out.days.add(todayISO());
+    out.shiftCount += 1;
+  }
+
+  for (const s of state.shots) {
+    if (ymOf(localDateOf(s.ts)) !== ym) continue;
+    if (s.type === 'klt') out.klt += 1;
+    else out.rvg += 1;
+    out.shotMoney += s.price;
+  }
+
+  for (const o of state.orders) {
+    if (o.status === 'work' && ymOf(o.date) === ym) out.workCount += 1;
+    if (ymOf(o.date) !== ym) continue;
+    if (o.status === 'done' || o.status === 'paid') {
+      out.ordersMoney += o.qty * o.price;
+      out.ordersCount += 1;
+      if (o.status === 'paid') out.paidOrders += 1;
+    }
+  }
+
+  out.totalMoney = out.shiftMoney + out.shotMoney + out.ordersMoney;
+  return out;
+}
+
+function dayStats(iso) {
+  const out = { hours: 0, shiftMoney: 0, shotMoney: 0, ordersMoney: 0, earnings: 0, klt: 0, rvg: 0, shifts: [], shots: [], orders: [] };
+
+  for (const s of state.shifts) {
+    if (s.date !== iso) continue;
+    const h = shiftHours(s);
+    out.hours += h;
+    out.shiftMoney += h * shiftRate(s);
+    out.shifts.push(s);
+  }
+
+  if (state.activeShift && iso === todayISO()) {
+    const h = activeElapsed() / 3600000;
+    out.hours += h;
+    out.shiftMoney += h * (Number(state.activeShift.rate) || state.settings.hourlyRate);
+  }
+
+  for (const s of state.shots) {
+    if (localDateOf(s.ts) !== iso) continue;
+    out.shots.push(s);
+    if (s.type === 'klt') out.klt += 1;
+    else out.rvg += 1;
+    out.shotMoney += s.price;
+  }
+
+  for (const o of state.orders) {
+    if (o.date !== iso) continue;
+    out.orders.push(o);
+    if (o.status === 'done' || o.status === 'paid') out.ordersMoney += o.qty * o.price;
+  }
+
+  out.earnings = out.shiftMoney + out.shotMoney + out.ordersMoney;
+  out.shifts.sort((a, b) => toMin(a.start) - toMin(b.start));
+  out.shots.sort((a, b) => new Date(b.ts) - new Date(a.ts));
+  return out;
+}
+
+function streak() {
+  const worked = new Set(state.shifts.map((s) => s.date));
+  if (state.activeShift) worked.add(todayISO());
+  let n = 0;
+  const cursor = new Date();
+  for (let i = 0; i < 400; i += 1) {
+    const iso = isoDate(cursor);
+    if (worked.has(iso)) {
+      n += 1;
+    } else if (i > 0) {
+      break;
+    }
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return n;
+}
+
+function last7() {
+  const days = [];
+  const cursor = new Date();
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = new Date(cursor);
+    d.setDate(d.getDate() - i);
+    const iso = isoDate(d);
+    const st = dayStats(iso);
+    days.push({ iso, dow: DOW[d.getDay()], money: st.earnings, hours: st.hours });
+  }
+  return days;
+}
+
+function unpaidTotal() {
+  return state.orders.filter((o) => o.status === 'done').reduce((sum, o) => sum + o.qty * o.price, 0);
+}
+
+function shiftMonth(delta) {
+  const [y, m] = ui.month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  ui.month = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+
+/* ---------- инициализация ---------- */
+
+const NAV = [
+  { id: 'overview', label: 'Обзор', icon: 'home' },
+  { id: 'shift', label: 'Смена', icon: 'clock' },
+  { id: 'shots', label: 'Снимки', icon: 'scan' },
+  { id: 'templates', label: 'Шаблоны', icon: 'printer' },
+  { id: 'settings', label: 'Настройки', icon: 'settings' },
+];
+
+const view = $('#view');
+
+function applyTheme() {
+  const st = state.settings;
+  document.documentElement.dataset.theme = st.theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.accent = st.accent || 'mint';
+  const meta = $('#metaTheme');
+  if (meta) meta.setAttribute('content', st.theme === 'light' ? '#eef2f9' : '#060910');
+}
+
+function navMarkup(kind) {
+  const cls = kind === 'rail' ? 'rail-link' : 'tab';
+  return NAV.map((n) => `
+    <button class="${cls} ${n.id === ui.view ? 'is-active' : ''}" data-act="nav" data-view="${n.id}"${n.id === ui.view ? ' aria-current="page"' : ''}>
+      <svg class="ic"><use href="#i-${n.icon}"></use></svg><span>${n.label}</span>
+    </button>`).join('');
+}
+
+function updateChrome() {
+  const rail = $('#railNav');
+  const tabbar = $('#tabbar');
+  if (rail) rail.innerHTML = navMarkup('rail');
+  if (tabbar) tabbar.innerHTML = navMarkup('tab');
+
+  const label = $('#monthLabel');
+  if (label) label.textContent = monthTitle(ui.month);
+
+  const todayLabel = $('#todayLabel');
+  if (todayLabel) todayLabel.textContent = `${new Date().getDate()} ${MONTHS_GEN[new Date().getMonth()]}, ${weekday(todayISO())}`;
+
+  const demoBadge = $('#demoBadge');
+  if (demoBadge) demoBadge.hidden = !demoMode;
+
+  const themeBtn = $('#themeBtn');
+  if (themeBtn) {
+    const next = state.settings.theme === 'dark' ? 'sun' : 'moon';
+    themeBtn.innerHTML = `<svg class="ic ic-18"><use href="#i-${next}"></use></svg>`;
+    themeBtn.setAttribute('aria-label', state.settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема');
+  }
+
+  const mini = $('#railMini');
+  if (mini) {
+    const m = monthStats(ui.month);
+    const goal = state.settings.goalMoney || 1;
+    mini.innerHTML = `
+      <div class="rail-mini-label">${monthTitle(ui.month)}</div>
+      <div class="rail-mini-money">${money(m.totalMoney)}</div>
+      <div class="rail-mini-bar"><i style="width:${Math.round(clamp(m.totalMoney / goal) * 100)}%"></i></div>
+      <div class="rail-mini-sub"><span>${fmtH(m.hours)}</span><b>${Math.round(clamp(m.totalMoney / goal) * 100)}% цели</b></div>`;
+  }
+}
+
+function render(animate = false) {
+  updateChrome();
+  const renderer = VIEWS[ui.view] || VIEWS.overview;
+  view.innerHTML = renderer();
+  if (animate) {
+    view.classList.remove('view-enter');
+    void view.offsetWidth;
+    view.classList.add('view-enter');
+    window.clearTimeout(render._t);
+    render._t = window.setTimeout(() => view.classList.remove('view-enter'), 750);
+  }
+}
+
+function tick() {
+  if (!state.activeShift) return;
+  const ms = activeElapsed();
+  $$('[data-live-timer]').forEach((el) => { el.textContent = fmtHMS(ms); });
+  const today = dayStats(todayISO());
+  $$('[data-live-today-money]').forEach((el) => { el.textContent = money(today.earnings); });
+  const shiftEarn = (ms / 3600000) * (Number(state.activeShift.rate) || state.settings.hourlyRate);
+  $$('[data-live-shift-money]').forEach((el) => { el.textContent = money(shiftEarn); });
+  $$('[data-live-break]').forEach((el) => { el.textContent = fmtHMS(activeBreakMs()); });
+}
+
+/* ---------- компоненты ---------- */
+
+function ring(pct, value, label) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamp(pct));
+  return `<div class="ring-wrap">
+    <svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true">
+      <circle class="ring-track" cx="60" cy="60" r="${r}"></circle>
+      <circle class="ring-bar" cx="60" cy="60" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
+    </svg>
+    <div class="ring-center"><span class="ring-value">${value}</span><span class="ring-label">${label}</span></div>
+  </div>`;
+}
+
+function statCard({ label, value, sub = '', icon = 'spark', color = 'var(--accent)', bar = null, note = '' }) {
+  return `<article class="panel stat" style="--stat-color:${color}">
+    <div class="stat-top">
+      <div class="stat-label">${label}</div>
+      <div class="stat-ico"><svg class="ic"><use href="#i-${icon}"></use></svg></div>
+    </div>
+    <div class="stat-value">${value}</div>
+    ${sub ? `<div class="stat-sub">${sub}</div>` : ''}
+    ${bar === null ? '' : `<div class="stat-bar"><i style="width:${Math.round(clamp(bar) * 100)}%"></i></div>`}
+    ${note}
+  </article>`;
+}
+
+/* ---------- экран: обзор ---------- */
+
+function heroSub() {
+  const a = state.activeShift;
+  if (!a) {
+    const t = dayStats(todayISO());
+    if (t.earnings > 0) return `Сегодня уже <b>${money(t.earnings)}</b> — записи сохраняются автоматически.`;
+    return 'Новый день — новые снимки и шаблоны. Начните смену или добавьте первую запись.';
+  }
+  if (isPaused()) {
+    return `Перерыв с <b>${fmtDateTime(a.breaks.find((b) => !b.end).start)}</b>. Таймер остановлен — можно выдохнуть.`;
+  }
+  return `Смена началась в <b>${fmtDateTime(a.start)}</b>. Таймер идёт, заработок считается сам.`;
+}
+
+function renderOverview() {
+  const m = monthStats(ui.month);
+  const t = dayStats(todayISO());
+  const a = state.activeShift;
+  const paused = isPaused();
+  const name = (state.settings.userName || '').trim();
+  const st = state.settings;
+  const dailyGoal = Math.max(1, Math.round((st.goalHours || 160) / 20));
+  const goalMoney = st.goalMoney || 1;
+  const streakN = streak();
+
+  return `
+  <section class="hero panel">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="dot-live ${!a ? 'is-idle' : paused ? 'is-paused' : ''}"></span>${a ? (paused ? 'Перерыв' : 'Смена идёт') : 'Смена не начата'} · ${dateLabel(todayISO())}</p>
+      <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} <span class="wave">👋</span></h1>
+      <p class="hero-sub">${heroSub()}</p>
+      <div class="hero-actions">
+        ${a ? `
+          <button class="btn btn-primary" data-act="finish-shift"><svg class="ic ic-16"><use href="#i-stop"></use></svg>Завершить смену</button>
+          <button class="btn btn-ghost" data-act="${paused ? 'resume-shift' : 'pause-shift'}"><svg class="ic ic-16"><use href="#i-${paused ? 'play' : 'pause'}"></use></svg>${paused ? 'Продолжить' : 'Перерыв'}</button>`
+        : `<button class="btn btn-primary" data-act="start-shift"><svg class="ic ic-16"><use href="#i-play"></use></svg>Начать смену</button>
+           <button class="btn btn-ghost" data-act="quick-add"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Записать</button>`}
+      </div>
+    </div>
+    <div class="hero-side">
+      ${ring(t.hours / dailyGoal, fmtHShort(t.hours), `из ${dailyGoal} ч`)}
+      <div class="hero-money">
+        <div class="hero-money-value" data-live-today-money>${money(t.earnings)}</div>
+        <div class="hero-money-label">за сегодня</div>
+        <div class="chip-row">
+          ${streakN > 1 ? `<span class="chip"><svg class="ic ic-14"><use href="#i-flame"></use></svg><b>${streakN}</b> дн. подряд</span>` : ''}
+          <span class="chip">${t.klt + t.rvg ? `${t.klt + t.rvg} ${shotsWord(t.klt + t.rvg)}` : 'без снимков'}</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="stats-grid">
+    ${statCard({
+      label: 'Часы за месяц',
+      value: fmtH(m.hours),
+      sub: `${m.days.size} ${shiftsWord(m.days.size)} · цель ${st.goalHours} ч`,
+      icon: 'clock',
+      color: 'var(--accent)',
+      bar: m.hours / (st.goalHours || 1),
+    })}
+    ${statCard({
+      label: 'Доход за месяц',
+      value: `${nf.format(Math.round(m.totalMoney))} <small>${esc(st.currency)}</small>`,
+      sub: `цель ${money(goalMoney)}`,
+      icon: 'wallet',
+      color: 'var(--accent-2)',
+      bar: m.totalMoney / goalMoney,
+    })}
+    ${statCard({
+      label: 'Снимки',
+      value: `${m.klt + m.rvg} <small>шт</small>`,
+      sub: `КЛКТ <b>${m.klt}</b> · РВГ <b>${m.rvg}</b> · ${money(m.shotMoney)}`,
+      icon: 'scan',
+      color: 'var(--sky)',
+    })}
+    ${statCard({
+      label: 'Шаблоны',
+      value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(st.currency)}</small>`,
+      sub: `${m.workCount} в работе · ${money(unpaidTotal())} не оплачено`,
+      icon: 'printer',
+      color: 'var(--warn)',
+    })}
+  </div>
+
+  <div class="two-col">
+    ${chartCard()}
+    ${donutCard(m)}
+  </div>
+
+  <div class="two-col">
+    ${calendarCard()}
+    ${activityCard()}
+  </div>`;
+}
+
+function chartCard() {
+  const days = last7();
+  const max = Math.max(...days.map((d) => d.money), 1);
+  const sum = days.reduce((s, d) => s + d.money, 0);
+  const avg = sum / days.length;
+
+  if (!sum) {
+    return `<section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-trend"></use></svg>Последние 7 дней</h2>
+      </div>
+      ${emptyState('trend', 'Пока нет данных', 'Начните смену или добавьте снимок — график появится здесь.')}
+    </section>`;
+  }
+
+  return `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-trend"></use></svg>Последние 7 дней</h2>
+      <span class="panel-note">${money(sum)}</span>
+    </div>
+    <div class="chart-bars">
+      ${days.map((d) => {
+        const h = Math.round((d.money / max) * 100);
+        return `<div class="chart-col" title="${dateLabel(d.iso)}: ${money(d.money)}">
+          <div class="chart-val">${d.money ? compact(d.money) : ''}</div>
+          <div class="chart-bar-track">
+            <i class="chart-bar ${d.money ? '' : 'is-empty'} ${d.iso === todayISO() ? 'is-today' : ''}" style="height:${Math.max(3, h)}%"></i>
+          </div>
+          <div class="chart-day ${d.iso === todayISO() ? 'is-today' : ''}">${d.dow}</div>
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="chart-foot"><span>В среднем за день</span><b>${money(avg)}</b></div>
+  </section>`;
+}
+
+function donutCard(m) {
+  const total = m.totalMoney || 0;
+  const p1 = total ? (m.shiftMoney / total) * 100 : 0;
+  const p2 = total ? (m.shotMoney / total) * 100 : 0;
+
+  return `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-coins"></use></svg>Структура дохода</h2>
+      <span class="panel-note">${monthTitle(ui.month)}</span>
+    </div>
+    <div class="donut-wrap">
+      <div class="donut" style="${total ? `--s1:${p1.toFixed(1)}; --s2:${p2.toFixed(1)}` : 'background: var(--panel-2); box-shadow: none;'}">
+        <div class="donut-center">
+          <span class="donut-total">${nf.format(Math.round(total))}</span>
+          <span class="donut-cap">${esc(state.settings.currency)}</span>
+        </div>
+      </div>
+      <div class="legend">
+        ${legendRow('Смена', money(m.shiftMoney), 'var(--accent)')}
+        ${legendRow('Снимки', money(m.shotMoney), 'var(--accent-2)')}
+        ${legendRow('Шаблоны', money(m.ordersMoney), 'var(--sky)')}
+      </div>
+    </div>
+  </section>`;
+}
+
+function legendRow(name, value, color) {
+  return `<div class="legend-row">
+    <span class="legend-dot" style="background:${color}"></span>
+    <span class="legend-name">${name}</span>
+    <span class="legend-val">${value}</span>
+  </div>`;
+}
+
+function calendarCard() {
+  const ym = ui.month;
+  const [y, mo] = ym.split('-').map(Number);
+  const total = monthStats(ym);
+  const count = daysInMonth(ym);
+  const first = new Date(y, mo - 1, 1).getDay();
+  const offset = (first + 6) % 7;
+  const max = Math.max(...Array.from({ length: count }, (_, i) => dayStats(`${ym}-${pad2(i + 1)}`).earnings), 1);
+
+  let cells = '';
+  for (let i = 0; i < offset; i += 1) cells += '<div class="cal-cell is-empty"></div>';
+  for (let d = 1; d <= count; d += 1) {
+    const iso = `${ym}-${pad2(d)}`;
+    const st = dayStats(iso);
+    const lvl = st.earnings > 0 ? Math.max(1, Math.min(4, Math.ceil((st.earnings / max) * 4))) : 0;
+    const future = iso > todayISO();
+    cells += `<button class="cal-cell ${future ? 'is-future' : ''} ${iso === todayISO() ? 'is-today' : ''}" data-lvl="${lvl}" data-act="open-day" data-date="${iso}" aria-label="${dateLabel(iso)}: ${money(st.earnings)}">
+      <span class="cal-day">${d}</span>
+      ${st.earnings ? `<span class="cal-money">${compact(st.earnings)}</span>` : ''}
+    </button>`;
+  }
+
+  return `<section class="panel calendar">
+    <div class="panel-head">
+      <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-calendar"></use></svg>${monthTitle(ym)}</h2>
+      <span class="panel-note">${money(total.totalMoney)}</span>
+    </div>
+    <div class="cal-grid">
+      ${['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map((d) => `<span class="cal-dow">${d}</span>`).join('')}
+      ${cells}
+    </div>
+    <div class="chart-foot">
+      <span>Записей: ${total.shiftCount} ${shiftsWord(total.shiftCount)} · ${total.klt + total.rvg} ${shotsWord(total.klt + total.rvg)}</span>
+      <span class="cal-legend">меньше <i style="--lv:1"></i><i style="--lv:2"></i><i style="--lv:3"></i><i style="--lv:4"></i> больше</span>
+    </div>
+  </section>`;
+}
+
+function buildActivity() {
+  const events = [];
+
+  for (const s of state.shifts) {
+    events.push({
+      ts: new Date(`${s.date}T${s.end}:00`).getTime(),
+      type: 'shift',
+      icon: 'clock',
+      title: s.note || 'Рабочая смена',
+      meta: `${relativeDate(s.date)} · ${s.start}–${s.end}`,
+      amount: shiftMoney(s),
+    });
+  }
+
+  const shotGroups = new Map();
+  for (const s of state.shots) {
+    const date = localDateOf(s.ts);
+    const key = `${date}-${s.type}`;
+    const g = shotGroups.get(key) || { date, type: s.type, count: 0, amount: 0, ts: 0 };
+    g.count += 1;
+    g.amount += s.price;
+    g.ts = Math.max(g.ts, new Date(s.ts).getTime());
+    shotGroups.set(key, g);
+  }
+  for (const g of shotGroups.values()) {
+    events.push({
+      ts: g.ts,
+      type: g.type,
+      icon: g.type === 'klt' ? 'scan' : 'camera',
+      title: `${g.type === 'klt' ? 'КЛКТ' : 'Радиовизиография'} × ${g.count}`,
+      meta: relativeDate(g.date),
+      amount: g.amount,
+    });
+  }
+
+  for (const o of state.orders) {
+    events.push({
+      ts: new Date(o.createdAt || `${o.date}T12:00:00`).getTime(),
+      type: 'order',
+      icon: 'printer',
+      title: o.name,
+      meta: `${relativeDate(o.date)} · ${statusLabel(o.status)}`,
+      amount: o.qty * o.price,
+      pending: o.status === 'work',
+    });
+  }
+
+  return events.sort((a, b) => b.ts - a.ts).slice(0, 7);
+}
+
+function activityCard() {
+  const events = buildActivity();
+  return `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-spark"></use></svg>Последние записи</h2>
+    </div>
+    ${events.length ? `<div class="activity">${events.map((e) => `
+      <div class="act-row">
+        <span class="act-ico t-${e.type}"><svg class="ic"><use href="#i-${e.icon}"></use></svg></span>
+        <div class="act-body">
+          <div class="act-title">${esc(e.title)}</div>
+          <div class="act-meta">${esc(e.meta)}</div>
+        </div>
+        <span class="act-amt ${e.pending ? 'muted' : 'good'}">${e.pending ? '≈' : '+'}${money(e.amount)}</span>
+      </div>`).join('')}</div>`
+    : emptyState('spark', 'Пока пусто', 'Добавьте смену или первый снимок — записи появятся здесь.')}
+  </section>`;
+}
+
+/* ---------- экран: смена ---------- */
+
+function renderShift() {
+  const m = monthStats(ui.month);
+  const a = state.activeShift;
+  const paused = isPaused();
+  const list = state.shifts
+    .filter((s) => ymOf(s.date) === ui.month)
+    .sort((x, y) => (x.date === y.date ? toMin(y.start) - toMin(x.start) : y.date.localeCompare(x.date)));
+
+  const avg = m.shiftCount ? m.hours / m.shiftCount : 0;
+
+  return `
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">${monthTitle(ui.month)}</p>
+      <h1>Смена</h1>
+      <p class="page-sub">Таймер, часы и заработок по ставке ${money(state.settings.hourlyRate)}/ч</p>
+    </div>
+    <div class="page-actions">
+      <button class="btn btn-ghost btn-sm" data-act="open-shift"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Добавить вручную</button>
+    </div>
+  </header>
+
+  ${liveShiftCard(a, paused)}
+
+  <div class="stats-grid columns-3">
+    ${statCard({ label: 'Часов за месяц', value: fmtH(m.hours), sub: `цель ${state.settings.goalHours} ч`, icon: 'clock', bar: m.hours / (state.settings.goalHours || 1) })}
+    ${statCard({ label: 'Смен', value: `${m.shiftCount} <small>дн</small>`, sub: `${m.days.size} ${daysWord(m.days.size)} с записями`, icon: 'calendar', color: 'var(--sky)' })}
+    ${statCard({ label: 'Средняя смена', value: fmtH(avg), sub: `${money(m.shiftMoney)} за месяц`, icon: 'trend', color: 'var(--accent-2)' })}
+  </div>
+
+  <section class="panel list-panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Смены за месяц</h2>
+      <span class="panel-note">${fmtH(m.hours)} · ${money(m.shiftMoney)}</span>
+    </div>
+    ${list.length ? list.map(shiftRow).join('') : emptyState('clock', 'Смен пока нет', 'Нажмите «Начать смену» или добавьте прошедшую вручную.')}
+  </section>`;
+}
+
+function liveShiftCard(a, paused) {
+  if (!a) {
+    return `<section class="panel live-card">
+      <div class="live-head"><span class="dot-live" style="background:var(--muted-2);box-shadow:none;animation:none"></span>Смена не начата</div>
+      <div class="live-idle">
+        <div class="live-idle-title">Готовы начать день?</div>
+        <p class="live-idle-text">Нажмите «Начать смену» — таймер посчитает часы, перерывы и заработок автоматически.</p>
+        <div class="live-hint"><svg class="ic ic-14"><use href="#i-wallet"></use></svg>Ставка <b>${money(state.settings.hourlyRate)}/ч</b></div>
+        <button class="btn btn-primary" data-act="start-shift"><svg class="ic ic-16"><use href="#i-play"></use></svg>Начать смену</button>
+      </div>
+    </section>`;
+  }
+
+  const startedToday = localDateOf(a.start) === todayISO();
+  const shiftEarn = (activeElapsed() / 3600000) * (Number(a.rate) || state.settings.hourlyRate);
+
+  return `<section class="panel live-card is-active ${paused ? 'is-paused' : ''}">
+    <div class="live-head">
+      <span class="dot-live ${paused ? 'is-paused' : ''}"></span>${paused ? 'Перерыв' : 'Смена идёт'}
+      ${startedToday ? '' : `<span class="pill pill-work" style="margin-left:auto">с ${dateLabel(localDateOf(a.start))}</span>`}
+    </div>
+    <div class="live-timer" data-live-timer>${fmtHMS(activeElapsed())}</div>
+    <div class="live-meta">
+      <span>Начало: <b>${fmtDateTime(a.start)}</b></span>
+      <span>Перерыв: <b data-live-break>${fmtHMS(activeBreakMs())}</b></span>
+      <span>Ставка: <b>${money(Number(a.rate) || state.settings.hourlyRate)}</b></span>
+    </div>
+    <div class="live-side">
+      <div class="live-money"><span data-live-shift-money>${money(shiftEarn)}</span><small>заработано за смену</small></div>
+      <div class="live-actions">
+        <button class="btn btn-ghost btn-sm" data-act="${paused ? 'resume-shift' : 'pause-shift'}">
+          <svg class="ic ic-16"><use href="#i-${paused ? 'play' : 'pause'}"></use></svg>${paused ? 'Продолжить' : 'Перерыв'}
+        </button>
+        <button class="btn btn-primary btn-sm" data-act="finish-shift"><svg class="ic ic-16"><use href="#i-stop"></use></svg>Завершить</button>
+      </div>
+    </div>
+    <div class="live-hint" style="justify-content:space-between">
+      <span><svg class="ic ic-14" style="display:inline;vertical-align:-2px"><use href="#i-info"></use></svg> Не забудьте завершить смену</span>
+      <button class="link-btn" data-act="edit-active-start">Изменить начало</button>
+    </div>
+  </section>`;
+}
+
+function shiftRow(s) {
+  const h = shiftHours(s);
+  const d = parseDay(s.date);
+  return `<div class="shift-row">
+    <div class="shift-date"><div class="shift-num">${d.getDate()}</div><div class="shift-day">${DOW[d.getDay()]}</div></div>
+    <div class="shift-body">
+      <div class="shift-time">${s.start}–${s.end}</div>
+      <div class="shift-sub">${s.note ? `${esc(s.note)} · ` : ''}${s.breakMin ? `перерыв ${s.breakMin} м` : 'без перерыва'} · ${money(shiftRate(s))}/ч</div>
+    </div>
+    <div class="shift-right">
+      <div class="shift-hours">${fmtH(h)}</div>
+      <div class="shift-money">${money(shiftMoney(s))}</div>
+    </div>
+    <div class="row-actions">
+      <button class="icon-mini" data-act="edit-shift" data-id="${s.id}" aria-label="Изменить смену"><svg class="ic"><use href="#i-pencil"></use></svg></button>
+      <button class="icon-mini danger" data-act="delete-shift" data-id="${s.id}" aria-label="Удалить смену"><svg class="ic"><use href="#i-trash"></use></svg></button>
+    </div>
+  </div>`;
+}
+
+/* ---------- экран: снимки ---------- */
+
+function renderShots() {
+  const m = monthStats(ui.month);
+  const t = dayStats(todayISO());
+  const todayShots = t.shots;
+  const kltMoney = state.shots.filter((s) => s.type === 'klt' && ymOf(localDateOf(s.ts)) === ui.month).reduce((sum, s) => sum + s.price, 0);
+  const rvgMoney = state.shots.filter((s) => s.type === 'rvg' && ymOf(localDateOf(s.ts)) === ui.month).reduce((sum, s) => sum + s.price, 0);
+
+  return `
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">${monthTitle(ui.month)}</p>
+      <h1>Снимки</h1>
+      <p class="page-sub">Один тап — один снимок. Цены меняются в настройках.</p>
+    </div>
+    <div class="page-actions">
+      <button class="btn btn-ghost btn-sm" data-act="undo-shot"><svg class="ic ic-16"><use href="#i-undo"></use></svg>Отменить</button>
+    </div>
+  </header>
+
+  <div class="shot-grid">
+    ${shotCard('klt', 'КЛКТ', 'Конусно-лучевая томография', t.klt, m.klt, kltMoney, state.settings.priceKlt, 'scan')}
+    ${shotCard('rvg', 'Радиовизиография', 'Прицельный снимок (РВГ)', t.rvg, m.rvg, rvgMoney, state.settings.priceRvg, 'camera')}
+  </div>
+
+  <div class="stats-grid columns-3">
+    ${statCard({ label: 'Снимков сегодня', value: `${t.klt + t.rvg} <small>шт</small>`, sub: `${money(t.shotMoney)} за день`, icon: 'scan' })}
+    ${statCard({ label: 'Снимков за месяц', value: `${m.klt + m.rvg} <small>шт</small>`, sub: `КЛКТ ${m.klt} · РВГ ${m.rvg}`, icon: 'calendar', color: 'var(--sky)' })}
+    ${statCard({ label: 'Заработок на снимках', value: `${nf.format(Math.round(m.shotMoney))} <small>${esc(state.settings.currency)}</small>`, sub: `в среднем ${money(m.shotMoney / Math.max(1, m.days.size))} в день`, icon: 'wallet', color: 'var(--accent-2)' })}
+  </div>
+
+  <div class="two-col even">
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Журнал за сегодня</h2>
+        <span class="panel-note">${todayShots.length} шт</span>
+      </div>
+      ${todayShots.length ? `<div class="log-list">${todayShots.map((s) => `
+        <div class="log-row">
+          <span class="log-time">${fmtDateTime(s.ts)}</span>
+          <span class="log-badge t-${s.type}"><svg class="ic"><use href="#i-${s.type === 'klt' ? 'scan' : 'camera'}"></use></svg></span>
+          <span class="log-name">${s.type === 'klt' ? 'КЛКТ' : 'РВГ'}</span>
+          <span class="log-amt">+${money(s.price)}</span>
+          <button class="icon-mini danger" data-act="delete-shot" data-id="${s.id}" aria-label="Удалить снимок"><svg class="ic"><use href="#i-trash"></use></svg></button>
+        </div>`).join('')}</div>`
+      : emptyState('camera', 'Сегодня ещё нет снимков', 'Нажмите на большую кнопку выше — запись появится мгновенно.')}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">За месяц</h2>
+        <span class="panel-note">${money(m.shotMoney)}</span>
+      </div>
+      <div class="shot-breakdown">
+        ${bdRow('КЛКТ', m.klt, kltMoney, m.shotMoney, 'var(--accent)')}
+        ${bdRow('Радиовизиография', m.rvg, rvgMoney, m.shotMoney, 'var(--accent-2)')}
+      </div>
+      <div class="chart-foot"><span>Всего снимков</span><b>${m.klt + m.rvg} шт · ${money(m.shotMoney)}</b></div>
+    </section>
+  </div>`;
+}
+
+function shotCard(type, title, desc, todayCount, monthCount, monthMoney, price, icon) {
+  return `<article class="panel shot-card ${type === 'rvg' ? 'shot-rvg' : ''}">
+    <div class="shot-top">
+      <span class="shot-ico"><svg class="ic"><use href="#i-${icon}"></use></svg></span>
+      <span class="shot-price">${money(price)} / снимок</span>
+    </div>
+    <h3 class="shot-title">${title}</h3>
+    <p class="shot-desc">${desc}</p>
+    <div class="shot-body">
+      <div class="shot-count" data-shot-wrap="${type}"><b data-shot-count="${type}">${todayCount}</b><span>сегодня</span></div>
+      <div class="shot-month"><b>${monthCount}</b>за месяц · ${money(monthMoney)}</div>
+    </div>
+    <button class="shot-add" data-act="shot-add" data-type="${type}">
+      <svg class="ic ic-18"><use href="#i-plus"></use></svg>Добавить снимок
+    </button>
+  </article>`;
+}
+
+function bdRow(name, count, amount, total, color) {
+  const pct = total ? (amount / total) * 100 : 0;
+  return `<div class="bd-row">
+    <span class="bd-name"><span class="bd-dot" style="background:${color}"></span>${name} · ${count}</span>
+    <span class="bd-val">${money(amount)}</span>
+    <span class="bd-track"><i style="width:${pct}%;background:${color}"></i></span>
+  </div>`;
+}
+
+/* ---------- экран: шаблоны ---------- */
+
+const STATUS = {
+  work: { label: 'В работе', cls: 'work' },
+  done: { label: 'Готово', cls: 'done' },
+  paid: { label: 'Оплачено', cls: 'paid' },
+};
+
+const statusLabel = (status) => (STATUS[status] || STATUS.work).label;
+
+function renderTemplates() {
+  const m = monthStats(ui.month);
+  const all = [...state.orders].sort((a, b) => {
+    const rank = { work: 0, done: 1, paid: 2 };
+    if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+    return (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || ''));
+  });
+  const filter = ui.filter;
+  const filtered = filter === 'all' ? all : all.filter((o) => o.status === filter);
+  const counts = {
+    all: all.length,
+    work: all.filter((o) => o.status === 'work').length,
+    done: all.filter((o) => o.status === 'done').length,
+    paid: all.filter((o) => o.status === 'paid').length,
+  };
+
+  return `
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">Зуботехническая работа</p>
+      <h1>Шаблоны</h1>
+      <p class="page-sub">Печать шаблонов: заказы, статусы и оплата</p>
+    </div>
+    <div class="page-actions">
+      <button class="btn btn-primary btn-sm" data-act="open-order"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Новый заказ</button>
+    </div>
+  </header>
+
+  <div class="stats-grid">
+    ${statCard({ label: 'В работе', value: `${counts.work} <small>${ordersWord(counts.work)}</small>`, sub: 'ещё нужно напечатать', icon: 'printer', color: 'var(--warn)' })}
+    ${statCard({ label: 'Готово', value: `${counts.done} <small>${ordersWord(counts.done)}</small>`, sub: 'ожидает оплаты', icon: 'check', color: 'var(--sky)' })}
+    ${statCard({ label: 'Не оплачено', value: `${nf.format(Math.round(unpaidTotal()))} <small>${esc(state.settings.currency)}</small>`, sub: 'по готовым заказам', icon: 'wallet', color: 'var(--bad)' })}
+    ${statCard({ label: 'Доход за месяц', value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(state.settings.currency)}</small>`, sub: `${m.ordersCount} выполнено · ${m.paidOrders} оплачено`, icon: 'trend', color: 'var(--good)' })}
+  </div>
+
+  <div class="filters">
+    ${filterBtn('all', 'Все', counts.all)}
+    ${filterBtn('work', 'В работе', counts.work)}
+    ${filterBtn('done', 'Готово', counts.done)}
+    ${filterBtn('paid', 'Оплачено', counts.paid)}
+  </div>
+
+  <div class="order-list">
+    ${filtered.length ? filtered.map(orderCard).join('') : emptyState('printer', filter === 'all' ? 'Заказов пока нет' : 'Здесь пусто', filter === 'all' ? 'Добавьте первый заказ на печать — и он появится в списке.' : 'В этой категории пока нет заказов.')}
+  </div>`;
+}
+
+function filterBtn(id, label, count) {
+  return `<button class="filter-btn ${ui.filter === id ? 'is-active' : ''}" data-act="filter" data-filter="${id}">${label}<span class="cnt">${count}</span></button>`;
+}
+
+function orderCard(o) {
+  const st = STATUS[o.status] || STATUS.work;
+  const total = o.qty * o.price;
+  return `<article class="order-card s-${st.cls}">
+    <span class="order-ico"><svg class="ic"><use href="#i-printer"></use></svg></span>
+    <div class="order-body">
+      <div class="order-name">${esc(o.name)} <span class="pill pill-${st.cls}">${st.label}</span></div>
+      <div class="order-meta">${o.patient ? `${esc(o.patient)} · ` : ''}${dateLabel(o.date)} · ${o.qty} × ${money(o.price)}</div>
+    </div>
+    <div class="order-sum">${money(total)}</div>
+    <div class="order-actions">
+      ${o.status === 'work' ? `<button class="btn btn-soft" data-act="order-status" data-id="${o.id}" data-status="done"><svg class="ic ic-14"><use href="#i-check"></use></svg>Готово</button>` : ''}
+      ${o.status === 'done' ? `<button class="btn btn-soft" data-act="order-status" data-id="${o.id}" data-status="paid"><svg class="ic ic-14"><use href="#i-wallet"></use></svg>Оплачено</button>` : ''}
+      <button class="icon-mini" data-act="edit-order" data-id="${o.id}" aria-label="Изменить заказ"><svg class="ic"><use href="#i-pencil"></use></svg></button>
+      <button class="icon-mini danger" data-act="delete-order" data-id="${o.id}" aria-label="Удалить заказ"><svg class="ic"><use href="#i-trash"></use></svg></button>
+    </div>
+  </article>`;
+}
+
+/* ---------- экран: настройки ---------- */
+
+function renderSettings() {
+  const st = state.settings;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  return `
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">Личные параметры</p>
+      <h1>Настройки</h1>
+      <p class="page-sub">Ставки, цели, оформление и резервные копии</p>
+    </div>
+  </header>
+
+  ${installBlock(isIOS)}
+
+  <div class="settings-stack">
+    <form class="panel set-card span-2" data-form="settings">
+      <div class="set-title"><svg class="ic ic-18"><use href="#i-user"></use></svg>Профиль и ставки</div>
+      <div class="form-grid">
+        <div class="field span-2">
+          <label for="setName">Как вас зовут</label>
+          <input id="setName" name="userName" value="${esc(st.userName)}" placeholder="Имя для приветствия" maxlength="30" autocomplete="given-name">
+        </div>
+        <div class="field">
+          <label for="setRate">Ставка за час</label>
+          <div class="unit"><input id="setRate" name="hourlyRate" type="number" min="0" step="10" inputmode="decimal" value="${st.hourlyRate}"><span>${esc(st.currency)}</span></div>
+        </div>
+        <div class="field">
+          <label for="setCurrency">Символ валюты</label>
+          <input id="setCurrency" name="currency" maxlength="4" value="${esc(st.currency)}" placeholder="₽">
+        </div>
+        <div class="field">
+          <label for="setKlt">КЛКТ за снимок</label>
+          <div class="unit"><input id="setKlt" name="priceKlt" type="number" min="0" step="10" inputmode="decimal" value="${st.priceKlt}"><span>${esc(st.currency)}</span></div>
+        </div>
+        <div class="field">
+          <label for="setRvg">Радиовизиография</label>
+          <div class="unit"><input id="setRvg" name="priceRvg" type="number" min="0" step="10" inputmode="decimal" value="${st.priceRvg}"><span>${esc(st.currency)}</span></div>
+        </div>
+        <div class="field">
+          <label for="setGoalHours">Цель часов в месяц</label>
+          <div class="unit"><input id="setGoalHours" name="goalHours" type="number" min="1" step="1" inputmode="numeric" value="${st.goalHours}"><span>ч</span></div>
+        </div>
+        <div class="field">
+          <label for="setGoalMoney">Цель дохода в месяц</label>
+          <div class="unit"><input id="setGoalMoney" name="goalMoney" type="number" min="0" step="1000" inputmode="numeric" value="${st.goalMoney}"><span>${esc(st.currency)}</span></div>
+        </div>
+      </div>
+      <button class="btn btn-primary btn-block" style="margin-top:14px">Сохранить настройки</button>
+    </form>
+
+    <section class="panel set-card">
+      <div class="set-title"><svg class="ic ic-18"><use href="#i-spark"></use></svg>Оформление</div>
+      <div class="seg">
+        <button class="${st.theme === 'dark' ? 'is-active' : ''}" data-act="set-theme" data-theme="dark"><svg class="ic ic-16"><use href="#i-moon"></use></svg>Тёмная</button>
+        <button class="${st.theme === 'light' ? 'is-active' : ''}" data-act="set-theme" data-theme="light"><svg class="ic ic-16"><use href="#i-sun"></use></svg>Светлая</button>
+      </div>
+      <p class="hint" style="margin:14px 0 8px">Акцентный цвет</p>
+      <div class="swatches">
+        ${swatch('mint', '#3ee6c0', '#8b7dff', st.accent)}
+        ${swatch('lilac', '#b48cff', '#5fd0ff', st.accent)}
+        ${swatch('coral', '#ff9a72', '#ff6fae', st.accent)}
+        ${swatch('sky', '#5fd2ff', '#7c8cff', st.accent)}
+      </div>
+    </section>
+
+    <section class="panel set-card">
+      <div class="set-title"><svg class="ic ic-18"><use href="#i-printer"></use></svg>Виды шаблонов</div>
+      <p class="set-desc">Быстрый выбор при создании заказа. Цену можно изменить вручную.</p>
+      <div class="preset-list">
+        ${st.presets.map((p) => `<div class="preset-row">
+          <span class="preset-name">${esc(p.name)}</span>
+          <span class="preset-price">${money(p.price)}</span>
+          <button class="icon-mini danger" data-act="preset-delete" data-id="${p.id}" aria-label="Удалить шаблон"><svg class="ic"><use href="#i-trash"></use></svg></button>
+        </div>`).join('')}
+      </div>
+      <form class="preset-add" data-form="preset">
+        <input name="name" placeholder="Название" maxlength="50" required aria-label="Название шаблона">
+        <input name="price" type="number" min="0" step="50" inputmode="decimal" placeholder="Цена" required aria-label="Цена">
+        <button class="icon-btn" type="submit" aria-label="Добавить шаблон"><svg class="ic ic-18"><use href="#i-plus"></use></svg></button>
+      </form>
+    </section>
+
+    <section class="panel set-card span-2">
+      <div class="set-title"><svg class="ic ic-18"><use href="#i-download"></use></svg>Данные</div>
+      <p class="set-desc">Всё хранится только на этом устройстве, в памяти Safari. Перед очисткой истории Safari сделайте резервную копию.</p>
+      <div class="data-actions">
+        <button class="btn btn-ghost" data-act="export"><svg class="ic ic-16"><use href="#i-download"></use></svg>Скачать копию</button>
+        <button class="btn btn-ghost" data-act="import"><svg class="ic ic-16"><use href="#i-upload"></use></svg>Загрузить копию</button>
+        <button class="btn btn-ghost" data-act="demo"><svg class="ic ic-16"><use href="#i-spark"></use></svg>Демо-данные</button>
+        <button class="btn btn-danger" data-act="clear"><svg class="ic ic-16"><use href="#i-trash"></use></svg>Очистить записи</button>
+      </div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
+      <p class="hint" style="margin-top:10px">Файл копии — обычный JSON. Его можно сохранить в «Файлы» или отправить себе в заметки.</p>
+    </section>
+
+    <section class="panel set-card span-2">
+      <div class="set-title"><svg class="ic ic-18"><use href="#i-info"></use></svg>Как это работает</div>
+      <div class="install-steps" style="padding-left:18px">
+        <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ, «Шаблоны» — заказы на печать с оплатой. Все суммы складываются в доход месяца на главном экране.</p>
+      </div>
+      <div class="about"><b>ДентПульс</b> · версия 1.0<br>Сделано для ассистента стоматолога</div>
+    </section>
+  </div>`;
+}
+
+function swatch(id, c1, c2, active) {
+  return `<button class="swatch ${active === id ? 'is-active' : ''}" style="--sw:${c1};--sw2:${c2}" data-act="set-accent" data-accent="${id}" aria-label="Акцент ${id}"></button>`;
+}
+
+function installBlock(isIOS) {
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (standalone) return '';
+
+  if (deferredPrompt) {
+    return `<div class="install-box">
+      <svg class="ic ic-20"><use href="#i-download"></use></svg>
+      <div style="flex:1">
+        <b>Установить приложение</b>
+        <p>Добавьте ДентПульс на домашний экран — будет открываться без адресной строки.</p>
+        <button class="btn btn-primary btn-sm" style="margin-top:8px" data-act="install">Установить</button>
+      </div>
+    </div>`;
+  }
+
+  if (isIOS) {
+    return `<div class="install-box">
+      <svg class="ic ic-20"><use href="#i-info"></use></svg>
+      <div>
+        <b>Установка на iPhone</b>
+        <p>Откройте сайт в Safari и добавьте на домашний экран:</p>
+        <ol class="install-steps">
+          <li>Нажмите «Поделиться» <span style="opacity:.7">(квадрат со стрелкой вверх)</span></li>
+          <li>Выберите «На экран «Домой»»</li>
+          <li>Нажмите «Добавить» — иконка появится на рабочем столе</li>
+        </ol>
+      </div>
+    </div>`;
+  }
+
+  return `<div class="install-box">
+    <svg class="ic ic-20"><use href="#i-info"></use></svg>
+    <div>
+      <b>Работает как приложение</b>
+      <p>Откройте сайт на iPhone в Safari и добавьте на домашний экран через «Поделиться» → «На экран «Домой»».</p>
+    </div>
+  </div>`;
+}
+
+/* ---------- пустые состояния ---------- */
+
+function emptyState(icon, title, text) {
+  return `<div class="empty">
+    <div class="empty-ico"><svg class="ic"><use href="#i-${icon}"></use></svg></div>
+    <b>${esc(title)}</b>
+    <p>${esc(text)}</p>
+  </div>`;
+}
+
+/* ---------- модальные окна ---------- */
+
+const modalRoot = $('#modalRoot');
+let lastFocus = null;
+let modalOnClose = null;
+
+function openModal(html, opts = {}) {
+  lastFocus = document.activeElement;
+  modalOnClose = opts.onClose || null;
+
+  modalRoot.innerHTML = `<div class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(opts.title || 'Окно')}">${html}</div>
+  </div>`;
+
+  const backdrop = modalRoot.firstElementChild;
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+
+  document.body.classList.add('modal-open');
+  if (opts.onMount) opts.onMount(modalRoot);
+
+  if (window.matchMedia('(pointer: fine)').matches) {
+    const first = modalRoot.querySelector('.modal-body input:not([type=hidden]), .modal-body select, .modal-body textarea')
+      || modalRoot.querySelector('button');
+    if (opts.autofocus !== false && first) setTimeout(() => first.focus({ preventScroll: true }), 80);
+  }
+}
+
+function closeModal() {
+  if (!modalRoot.firstElementChild) return;
+  const onClose = modalOnClose;
+  modalOnClose = null;
+  modalRoot.innerHTML = '';
+  document.body.classList.remove('modal-open');
+  if (lastFocus && typeof lastFocus.focus === 'function') {
+    try { lastFocus.focus({ preventScroll: true }); } catch (err) { /* noop */ }
+  }
+  lastFocus = null;
+  if (onClose) onClose();
+}
+
+function askConfirm({ title = 'Подтвердите действие', text = '', confirm = 'Подтвердить', danger = true }) {
+  return new Promise((resolve) => {
+    openModal(`
+      <div class="modal-head">
+        <div><h3 class="modal-title">${esc(title)}</h3></div>
+        <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+      </div>
+      ${text ? `<p class="muted" style="font-size:12.5px;line-height:1.55">${esc(text)}</p>` : ''}
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-confirm="no">Отмена</button>
+        <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-confirm="yes">${esc(confirm)}</button>
+      </div>`,
+    {
+      title,
+      onMount(root) {
+        root.querySelector('[data-confirm=no]').addEventListener('click', () => { resolve(false); closeModal(); });
+        root.querySelector('[data-confirm=yes]').addEventListener('click', () => { resolve(true); closeModal(); });
+      },
+      onClose() { resolve(false); },
+    });
+  });
+}
+
+/* ---------- модалки: смена ---------- */
+
+function openShiftModal(id = null, opts = {}) {
+  const s = id ? state.shifts.find((x) => x.id === id) : null;
+  const presetDate = opts.date || (s ? s.date : todayISO());
+  const returnDay = opts.returnDay || '';
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title">${s ? 'Изменить смену' : 'Новая смена'}</h3>
+        <p class="modal-sub">${s ? dateLabel(s.date) : 'Заполните время работы и перерыв'}</p>
+      </div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <form data-form="shift">
+      <input type="hidden" name="id" value="${s ? s.id : ''}">
+      <input type="hidden" name="returnDay" value="${returnDay}">
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field span-2"><label>Дата</label><input type="date" name="date" value="${presetDate}" required></div>
+          <div class="field"><label>Начало</label><input type="time" name="start" value="${s ? s.start : '09:00'}" required></div>
+          <div class="field"><label>Конец</label><input type="time" name="end" value="${s ? s.end : '18:00'}" required></div>
+          <div class="field"><label>Перерыв, минут</label><input type="number" name="breakMin" min="0" max="600" step="5" inputmode="numeric" value="${s ? s.breakMin : 60}"></div>
+          <div class="field"><label>Ставка, ${esc(state.settings.currency)}/ч</label><input type="number" name="rate" min="0" step="10" inputmode="decimal" value="${s ? (s.rate ?? state.settings.hourlyRate) : state.settings.hourlyRate}"></div>
+          <div class="field span-2"><label>Заметка</label><input name="note" maxlength="120" value="${esc(s ? s.note : '')}" placeholder="Например: подмена, вторая смена"></div>
+        </div>
+        <div class="modal-total"><span>Итого за смену</span><b data-shift-total>—</b></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="modal-close">Отмена</button>
+        <button type="submit" class="btn btn-primary">${s ? 'Сохранить' : 'Добавить'}</button>
+      </div>
+    </form>`,
+  { title: 'Смена', onMount(root) { updateShiftTotal(root.querySelector('form')); } });
+}
+
+function updateShiftTotal(form) {
+  if (!form) return;
+  const start = form.start.value;
+  const end = form.end.value;
+  const brk = Math.max(0, num(form.breakMin.value));
+  const rate = Math.max(0, num(form.rate.value));
+  let mins = toMin(end) - toMin(start);
+  if (mins <= 0) mins += 1440;
+  mins -= brk;
+  const hours = Math.max(0, mins / 60);
+  const out = form.querySelector('[data-shift-total]');
+  if (out) out.textContent = `${fmtH(hours)} · ${money(hours * rate)}`;
+}
+
+function openActiveStartModal() {
+  const a = state.activeShift;
+  if (!a) return;
+  const d = new Date(a.start);
+  openModal(`
+    <div class="modal-head">
+      <div><h3 class="modal-title">Время начала</h3><p class="modal-sub">Если смена началась раньше — поправьте</p></div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <form data-form="active-start">
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field"><label>Дата</label><input type="date" name="date" value="${isoDate(d)}" required></div>
+          <div class="field"><label>Время</label><input type="time" name="time" value="${pad2(d.getHours())}:${pad2(d.getMinutes())}" required></div>
+        </div>
+        <p class="hint">Перерывы сохранятся. Таймер пересчитается автоматически.</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="modal-close">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+      </div>
+    </form>`,
+  { title: 'Время начала' });
+}
+
+/* ---------- модалки: заказ ---------- */
+
+function openOrderModal(id = null, opts = {}) {
+  const o = id ? state.orders.find((x) => x.id === id) : null;
+  const presets = state.settings.presets;
+  const defaultPrice = presets[0] ? presets[0].price : 1500;
+  const presetDate = opts.date || (o ? o.date : todayISO());
+  const returnDay = opts.returnDay || '';
+
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title">${o ? 'Изменить заказ' : 'Новый заказ'}</h3>
+        <p class="modal-sub">Печать шаблона для зуботехнической работы</p>
+      </div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <form data-form="order">
+      <input type="hidden" name="id" value="${o ? o.id : ''}">
+      <input type="hidden" name="returnDay" value="${returnDay}">
+      <div class="modal-body">
+        <div class="preset-chips">
+          ${presets.map((p) => `<button type="button" class="preset-chip" data-act="preset-pick" data-name="${esc(p.name)}" data-price="${p.price}">${esc(p.name)}</button>`).join('')}
+        </div>
+        <div class="form-grid">
+          <div class="field span-2"><label>Название работы</label><input name="name" value="${esc(o ? o.name : '')}" placeholder="Хирургический шаблон" maxlength="80" required></div>
+          <div class="field span-2"><label>Пациент / заказ</label><input name="patient" value="${esc(o ? o.patient : '')}" placeholder="Необязательно" maxlength="60"></div>
+          <div class="field"><label>Дата</label><input type="date" name="date" value="${presetDate}" required></div>
+          <div class="field"><label>Статус</label>
+            <select name="status">
+              <option value="work" ${o && o.status === 'work' ? 'selected' : ''}>В работе</option>
+              <option value="done" ${o && o.status === 'done' ? 'selected' : ''}>Готово</option>
+              <option value="paid" ${o && o.status === 'paid' ? 'selected' : ''}>Оплачено</option>
+            </select>
+          </div>
+          <div class="field"><label>Количество</label><input name="qty" type="number" min="1" step="1" inputmode="numeric" value="${o ? o.qty : 1}"></div>
+          <div class="field"><label>Цена за штуку</label><input name="price" type="number" min="0" step="50" inputmode="decimal" value="${o ? o.price : defaultPrice}"></div>
+          <div class="field span-2"><label>Заметка</label><input name="note" maxlength="160" value="${esc(o ? o.note : '')}" placeholder="Материал, срок, пожелания"></div>
+        </div>
+        <div class="modal-total"><span>Сумма заказа</span><b data-order-total>—</b></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="modal-close">Отмена</button>
+        <button type="submit" class="btn btn-primary">${o ? 'Сохранить' : 'Добавить заказ'}</button>
+      </div>
+    </form>`,
+  { title: 'Заказ', onMount(root) { updateOrderTotal(root.querySelector('form')); } });
+}
+
+function updateOrderTotal(form) {
+  if (!form) return;
+  const qty = Math.max(1, num(form.qty.value, 1));
+  const price = Math.max(0, num(form.price.value));
+  const out = form.querySelector('[data-order-total]');
+  if (out) out.textContent = money(qty * price);
+}
+
+/* ---------- модалка: день ---------- */
+
+function openDayModal(date) {
+  const st = dayStats(date);
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title">${dateLabel(date)}</h3>
+        <p class="modal-sub">${DOW_FULL[parseDay(date).getDay()]}${date === todayISO() ? ' · сегодня' : ''}</p>
+      </div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+
+    <div class="day-stats">
+      <div class="day-stat"><b>${fmtH(st.hours)}</b><span>часы</span></div>
+      <div class="day-stat"><b>${st.klt + st.rvg}</b><span>снимки</span></div>
+      <div class="day-stat"><b>${money(st.earnings)}</b><span>доход</span></div>
+    </div>
+
+    ${st.shifts.length ? `<div class="modal-section-title">Смены</div>
+      ${st.shifts.map((s) => `<div class="day-row">
+        <svg class="ic ic-16" style="color:var(--accent)"><use href="#i-clock"></use></svg>
+        <span>${s.start}–${s.end}</span>
+        <span class="muted">${fmtH(shiftHours(s))} · ${money(shiftMoney(s))}</span>
+        <button class="icon-mini" data-act="edit-shift" data-id="${s.id}" data-day="${date}" aria-label="Изменить смену"><svg class="ic"><use href="#i-pencil"></use></svg></button>
+        <button class="icon-mini danger" data-act="delete-shift" data-id="${s.id}" data-day="${date}"><svg class="ic"><use href="#i-trash"></use></svg></button>
+      </div>`).join('')}` : ''}
+
+    ${st.shots.length ? `<div class="modal-section-title">Снимки</div>
+      ${st.shots.map((s) => `<div class="day-row">
+        <svg class="ic ic-16" style="color:${s.type === 'klt' ? 'var(--accent)' : 'var(--accent-2)'}"><use href="#i-${s.type === 'klt' ? 'scan' : 'camera'}"></use></svg>
+        <span>${s.type === 'klt' ? 'КЛКТ' : 'РВГ'} · ${fmtDateTime(s.ts)}</span>
+        <span class="muted">${money(s.price)}</span>
+        <button class="icon-mini danger" data-act="delete-shot" data-id="${s.id}" data-day="${date}"><svg class="ic"><use href="#i-trash"></use></svg></button>
+      </div>`).join('')}` : ''}
+
+    ${st.orders.length ? `<div class="modal-section-title">Шаблоны</div>
+      ${st.orders.map((o) => `<div class="day-row">
+        <svg class="ic ic-16" style="color:var(--warn)"><use href="#i-printer"></use></svg>
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.name)}</span>
+        <span class="pill pill-${STATUS[o.status].cls}" style="margin-left:auto">${statusLabel(o.status)}</span>
+        <span class="muted">${money(o.qty * o.price)}</span>
+      </div>`).join('')}` : ''}
+
+    ${!st.shifts.length && !st.shots.length && !st.orders.length ? emptyState('calendar', 'День без записей', 'Добавьте смену или снимки за этот день.') : ''}
+
+    <div class="day-add">
+      <button class="btn btn-ghost" data-act="day-add-shift" data-date="${date}"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Смена</button>
+      <button class="btn btn-ghost" data-act="day-add-order" data-date="${date}"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Заказ</button>
+      <button class="btn btn-ghost" data-act="day-shot" data-type="klt" data-date="${date}">+ КЛКТ</button>
+      <button class="btn btn-ghost" data-act="day-shot" data-type="rvg" data-date="${date}">+ РВГ</button>
+    </div>`,
+  { title: dateLabel(date) });
+}
+
+/* ---------- модалка: быстрое добавление ---------- */
+
+function openQuickModal() {
+  openModal(`
+    <div class="modal-head">
+      <div><h3 class="modal-title">Быстрое добавление</h3><p class="modal-sub">Что нужно записать?</p></div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="quick-grid">
+      <button class="quick-item" data-act="quick-shot" data-type="klt">
+        <span class="qi" style="--qc:var(--accent)"><svg class="ic ic-20"><use href="#i-scan"></use></svg></span>
+        <b>Снимок КЛКТ</b><span>+${money(state.settings.priceKlt)}</span>
+      </button>
+      <button class="quick-item" data-act="quick-shot" data-type="rvg">
+        <span class="qi" style="--qc:var(--accent-2)"><svg class="ic ic-20"><use href="#i-camera"></use></svg></span>
+        <b>Радиовизиография</b><span>+${money(state.settings.priceRvg)}</span>
+      </button>
+      <button class="quick-item" data-act="quick-order">
+        <span class="qi" style="--qc:var(--warn)"><svg class="ic ic-20"><use href="#i-printer"></use></svg></span>
+        <b>Заказ на печать</b><span>Шаблон для пациента</span>
+      </button>
+      <button class="quick-item" data-act="${state.activeShift ? 'nav-shift' : 'quick-start'}">
+        <span class="qi" style="--qc:var(--sky)"><svg class="ic ic-20"><use href="#i-${state.activeShift ? 'clock' : 'play'}"></use></svg></span>
+        <b>${state.activeShift ? 'Текущая смена' : 'Начать смену'}</b><span>${state.activeShift ? 'Таймер идёт' : 'Запустить таймер'}</span>
+      </button>
+    </div>`,
+  { title: 'Быстрое добавление' });
+}
+
+/* ---------- онбординг ---------- */
+
+function openOnboarding() {
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <p class="eyebrow" style="margin-bottom:6px">Добро пожаловать</p>
+        <h3 class="modal-title">Настроим под вас</h3>
+        <p class="modal-sub">Имя и ставки — и можно начинать. Всё меняется в настройках.</p>
+      </div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <form data-form="onboarding">
+      <div class="modal-body">
+        <div class="field"><label>Ваше имя</label><input name="userName" placeholder="Например, Аня" maxlength="30" autocomplete="given-name"></div>
+        <div class="form-grid">
+          <div class="field"><label>Ставка за час</label><div class="unit"><input name="hourlyRate" type="number" min="0" step="10" inputmode="decimal" value="${state.settings.hourlyRate}"><span>${esc(state.settings.currency)}</span></div></div>
+          <div class="field"><label>КЛКТ за снимок</label><div class="unit"><input name="priceKlt" type="number" min="0" step="10" inputmode="decimal" value="${state.settings.priceKlt}"><span>${esc(state.settings.currency)}</span></div></div>
+          <div class="field span-2"><label>Радиовизиография за снимок</label><div class="unit"><input name="priceRvg" type="number" min="0" step="10" inputmode="decimal" value="${state.settings.priceRvg}"><span>${esc(state.settings.currency)}</span></div></div>
+        </div>
+        <p class="hint">Ставки можно поменять в любой момент — уже сохранённые записи не изменятся.</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="skip-onboarding">Позже</button>
+        <button type="submit" class="btn btn-primary">Начать</button>
+      </div>
+    </form>`,
+  { title: 'Настройка', autofocus: false });
+}
+
+/* ---------- действия ---------- */
+
+function addShot(type, date = null) {
+  const price = type === 'klt' ? state.settings.priceKlt : state.settings.priceRvg;
+  const ts = date ? new Date(`${date}T12:00:00`).toISOString() : new Date().toISOString();
+  state.shots.push({ id: uid(), ts, type, price });
+  save();
+  render();
+
+  const wrap = document.querySelector(`[data-shot-wrap="${type}"]`);
+  if (wrap) {
+    wrap.classList.remove('bump');
+    void wrap.offsetWidth;
+    wrap.classList.add('bump');
+  }
+  if (navigator.vibrate) navigator.vibrate(8);
+  toast(`${type === 'klt' ? 'КЛКТ' : 'РВГ'} +1 · ${money(price)}`);
+}
+
+async function finishShift() {
+  const a = state.activeShift;
+  if (!a) return;
+  const now = new Date();
+  const elapsed = activeElapsed(now.getTime());
+  if (elapsed < 5 * 60000) {
+    const ok = await askConfirm({
+      title: 'Смена короче 5 минут',
+      text: 'Точно завершить? Запись всё равно сохранится в истории.',
+      confirm: 'Завершить',
+      danger: false,
+    });
+    if (!ok) return;
+  }
+
+  const startD = new Date(a.start);
+  const breakMs = (a.breaks || []).reduce((sum, b) => {
+    const bs = new Date(b.start).getTime();
+    const be = b.end ? new Date(b.end).getTime() : now.getTime();
+    return sum + Math.max(0, be - bs);
+  }, 0);
+
+  const shift = {
+    id: uid(),
+    date: isoDate(startD),
+    start: `${pad2(startD.getHours())}:${pad2(startD.getMinutes())}`,
+    end: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`,
+    breakMin: Math.round(breakMs / 60000),
+    rate: Number(a.rate) || state.settings.hourlyRate,
+    note: '',
+  };
+
+  state.shifts.push(shift);
+  state.activeShift = null;
+  save();
+  render(true);
+  toast(`Смена сохранена · ${fmtH(shiftHours(shift))} · ${money(shiftMoney(shift))}`);
+}
+
+async function deleteShift(id, day = null) {
+  const s = state.shifts.find((x) => x.id === id);
+  if (!s) return;
+  const ok = await askConfirm({
+    title: 'Удалить смену?',
+    text: `${dateLabel(s.date)} · ${s.start}–${s.end} · ${fmtH(shiftHours(s))}. Действие нельзя отменить.`,
+    confirm: 'Удалить',
+  });
+  if (!ok) { if (day) openDayModal(day); return; }
+  state.shifts = state.shifts.filter((x) => x.id !== id);
+  save();
+  render();
+  if (day) openDayModal(day); else toast('Смена удалена');
+}
+
+async function deleteOrder(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  const ok = await askConfirm({
+    title: 'Удалить заказ?',
+    text: `«${o.name}» · ${money(o.qty * o.price)}. Действие нельзя отменить.`,
+    confirm: 'Удалить',
+  });
+  if (!ok) return;
+  state.orders = state.orders.filter((x) => x.id !== id);
+  save();
+  render();
+  toast('Заказ удалён');
+}
+
+async function deleteShot(id, day = null) {
+  const s = state.shots.find((x) => x.id === id);
+  if (!s) return;
+  const ok = await askConfirm({
+    title: 'Удалить снимок?',
+    text: `${s.type === 'klt' ? 'КЛКТ' : 'РВГ'} · ${fmtDateTime(s.ts)} · ${money(s.price)}`,
+    confirm: 'Удалить',
+  });
+  if (!ok) { if (day) openDayModal(day); return; }
+  state.shots = state.shots.filter((x) => x.id !== id);
+  save();
+  render();
+  if (day) openDayModal(day); else toast('Снимок удалён');
+}
+
+async function setOrderStatus(id, status) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  o.status = status;
+  save();
+  render();
+  if (status === 'paid') {
+    confetti();
+    toast(`Оплачено · ${money(o.qty * o.price)}`);
+  } else {
+    toast('Заказ готов к оплате');
+  }
+}
+
+function exportData() {
+  const payload = JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2);
+  const blob = new Blob([payload], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `dentpulse-${todayISO()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast('Копия данных скачана');
+}
+
+async function importData(file) {
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') throw new Error('bad shape');
+    if (!Array.isArray(parsed.shifts) && !Array.isArray(parsed.shots) && !Array.isArray(parsed.orders)) {
+      throw new Error('not a dentpulse backup');
+    }
+    const ok = await askConfirm({
+      title: 'Заменить данные?',
+      text: 'Текущие записи будут заменены содержимым файла. Рекомендуем сначала скачать копию.',
+      confirm: 'Загрузить',
+      danger: false,
+    });
+    if (!ok) return;
+    state = normalizeState(parsed);
+    save();
+    applyTheme();
+    render(true);
+    toast('Данные восстановлены');
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось прочитать файл копии', 'err');
+  }
+}
+
+async function loadDemo() {
+  const ok = await askConfirm({
+    title: 'Загрузить демо-данные?',
+    text: 'Текущие записи будут заменены примером за последние семь недель. Это удобно, чтобы освоиться.',
+    confirm: 'Загрузить демо',
+    danger: false,
+  });
+  if (!ok) return;
+  state = demoState();
+  demoMode = false;
+  save();
+  applyTheme();
+  ui.month = currentYm();
+  render(true);
+  toast('Демо-данные загружены');
+}
+
+async function clearRecords() {
+  const ok = await askConfirm({
+    title: 'Очистить все записи?',
+    text: 'Смены, снимки и заказы будут удалены. Настройки и ставки останутся. Сначала лучше скачать копию.',
+    confirm: 'Очистить',
+  });
+  if (!ok) return;
+  state.shifts = [];
+  state.shots = [];
+  state.orders = [];
+  state.activeShift = null;
+  save();
+  render(true);
+  toast('Все записи удалены');
+}
+
+/* ---------- формы ---------- */
+
+document.addEventListener('submit', (e) => {
+  const form = e.target;
+  if (!(form instanceof HTMLFormElement) || !form.dataset.form) return;
+  e.preventDefault();
+  const kind = form.dataset.form;
+
+  if (kind === 'shift') {
+    const fd = new FormData(form);
+    const id = String(fd.get('id') || '');
+    const date = String(fd.get('date') || '');
+    const start = String(fd.get('start') || '');
+    const end = String(fd.get('end') || '');
+    const breakMin = Math.max(0, num(fd.get('breakMin')));
+    const rate = Math.max(0, num(fd.get('rate')));
+    const note = String(fd.get('note') || '').slice(0, 120);
+    const returnDay = String(fd.get('returnDay') || '');
+
+    if (!date || !start || !end) { toast('Заполните дату и время', 'err'); return; }
+    if (start === end) { toast('Начало и конец совпадают', 'err'); return; }
+    if (breakMin > 600) { toast('Перерыв слишком длинный', 'err'); return; }
+
+    if (id) {
+      const s = state.shifts.find((x) => x.id === id);
+      if (s) Object.assign(s, { date, start, end, breakMin, rate, note });
+    } else {
+      state.shifts.push({ id: uid(), date, start, end, breakMin, rate, note });
+    }
+    save();
+    closeModal();
+    render();
+    toast(id ? 'Смена обновлена' : 'Смена добавлена');
+    if (returnDay) openDayModal(returnDay);
+    return;
+  }
+
+  if (kind === 'active-start') {
+    const fd = new FormData(form);
+    const date = String(fd.get('date') || '');
+    const time = String(fd.get('time') || '');
+    if (!date || !time) return;
+    const next = new Date(`${date}T${time}:00`);
+    if (Number.isNaN(next.getTime())) { toast('Некорректная дата', 'err'); return; }
+    if (next.getTime() > Date.now()) { toast('Начало не может быть в будущем', 'err'); return; }
+    const firstBreak = (state.activeShift.breaks || [])[0];
+    if (firstBreak && next.getTime() > new Date(firstBreak.start).getTime()) {
+      toast('Начало не может быть позже перерыва', 'err');
+      return;
+    }
+    state.activeShift.start = next.toISOString();
+    save();
+    closeModal();
+    render();
+    toast('Время начала обновлено');
+    return;
+  }
+
+  if (kind === 'order') {
+    const fd = new FormData(form);
+    const id = String(fd.get('id') || '');
+    const name = String(fd.get('name') || '').trim();
+    const patient = String(fd.get('patient') || '').trim();
+    const date = String(fd.get('date') || todayISO());
+    const status = String(fd.get('status') || 'work');
+    const qty = Math.max(1, num(fd.get('qty'), 1));
+    const price = Math.max(0, num(fd.get('price')));
+    const note = String(fd.get('note') || '').slice(0, 160);
+    const returnDay = String(fd.get('returnDay') || '');
+    if (!name) { toast('Укажите название работы', 'err'); return; }
+
+    if (id) {
+      const o = state.orders.find((x) => x.id === id);
+      if (o) Object.assign(o, { name, patient, date, status, qty, price, note });
+    } else {
+      state.orders.push({ id: uid(), name, patient, date, status, qty, price, note, createdAt: new Date().toISOString() });
+    }
+    save();
+    closeModal();
+    render();
+    toast(id ? 'Заказ обновлён' : `Заказ добавлен · ${money(qty * price)}`);
+    if (returnDay) openDayModal(returnDay);
+    return;
+  }
+
+  if (kind === 'settings') {
+    const fd = new FormData(form);
+    const st = state.settings;
+    st.userName = String(fd.get('userName') || '').trim().slice(0, 30);
+    st.currency = String(fd.get('currency') || '₽').trim().slice(0, 4) || '₽';
+    st.hourlyRate = Math.max(0, num(fd.get('hourlyRate')));
+    st.priceKlt = Math.max(0, num(fd.get('priceKlt')));
+    st.priceRvg = Math.max(0, num(fd.get('priceRvg')));
+    st.goalHours = Math.max(1, num(fd.get('goalHours'), 160));
+    st.goalMoney = Math.max(0, num(fd.get('goalMoney')));
+    save();
+    render();
+    toast('Настройки сохранены');
+    return;
+  }
+
+  if (kind === 'preset') {
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    const price = Math.max(0, num(fd.get('price')));
+    if (!name) { toast('Введите название', 'err'); return; }
+    state.settings.presets.push({ id: uid(), name: name.slice(0, 60), price });
+    save();
+    render();
+    toast('Шаблон добавлен');
+    return;
+  }
+
+  if (kind === 'onboarding') {
+    const fd = new FormData(form);
+    const st = state.settings;
+    st.userName = String(fd.get('userName') || '').trim().slice(0, 30);
+    st.hourlyRate = Math.max(0, num(fd.get('hourlyRate'), st.hourlyRate));
+    st.priceKlt = Math.max(0, num(fd.get('priceKlt'), st.priceKlt));
+    st.priceRvg = Math.max(0, num(fd.get('priceRvg'), st.priceRvg));
+    st.onboarded = true;
+    save();
+    closeModal();
+    render(true);
+    toast('Готово! Можно работать');
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const shiftForm = e.target.closest('form[data-form="shift"]');
+  if (shiftForm) updateShiftTotal(shiftForm);
+  const orderForm = e.target.closest('form[data-form="order"]');
+  if (orderForm) updateOrderTotal(orderForm);
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'importFile' && e.target.files && e.target.files[0]) {
+    importData(e.target.files[0]);
+    e.target.value = '';
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && modalRoot.firstElementChild) {
+    closeModal();
+  }
+});
+
+/* ---------- клики ---------- */
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  if (el.tagName === 'A') e.preventDefault();
+  const act = el.dataset.act;
+
+  switch (act) {
+    case 'nav':
+      closeModal();
+      ui.view = el.dataset.view;
+      ui.filter = 'all';
+      render(true);
+      syncHash();
+      window.scrollTo(0, 0);
+      break;
+
+    case 'nav-shift':
+      closeModal();
+      ui.view = 'shift';
+      render(true);
+      syncHash();
+      window.scrollTo(0, 0);
+      break;
+
+    case 'month-prev':
+      shiftMonth(-1);
+      render(true);
+      break;
+
+    case 'month-next':
+      shiftMonth(1);
+      render(true);
+      break;
+
+    case 'month-now':
+      ui.month = currentYm();
+      render(true);
+      break;
+
+    case 'toggle-theme':
+      state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+      applyTheme();
+      save();
+      updateChrome();
+      break;
+
+    case 'set-theme':
+      state.settings.theme = el.dataset.theme;
+      applyTheme();
+      save();
+      render();
+      break;
+
+    case 'set-accent':
+      state.settings.accent = el.dataset.accent;
+      applyTheme();
+      save();
+      render();
+      break;
+
+    case 'start-shift':
+      if (state.activeShift) return;
+      state.activeShift = { start: new Date().toISOString(), rate: state.settings.hourlyRate, breaks: [] };
+      save();
+      render(true);
+      toast('Смена началась — хорошего дня!');
+      break;
+
+    case 'pause-shift':
+      if (!state.activeShift || isPaused()) return;
+      state.activeShift.breaks = state.activeShift.breaks || [];
+      state.activeShift.breaks.push({ start: new Date().toISOString(), end: null });
+      save();
+      render();
+      toast('Перерыв пошёл');
+      break;
+
+    case 'resume-shift': {
+      if (!state.activeShift) return;
+      const open = (state.activeShift.breaks || []).find((b) => !b.end);
+      if (!open) return;
+      open.end = new Date().toISOString();
+      save();
+      render();
+      toast('Смена продолжается');
+      break;
+    }
+
+    case 'finish-shift':
+      finishShift();
+      break;
+
+    case 'edit-active-start':
+      openActiveStartModal();
+      break;
+
+    case 'open-shift':
+      openShiftModal();
+      break;
+
+    case 'edit-shift':
+      openShiftModal(el.dataset.id, el.dataset.day ? { returnDay: el.dataset.day } : {});
+      break;
+
+    case 'delete-shift':
+      deleteShift(el.dataset.id, el.dataset.day || null);
+      break;
+
+    case 'shot-add':
+      addShot(el.dataset.type, el.dataset.date || null);
+      break;
+
+    case 'quick-shot':
+      closeModal();
+      addShot(el.dataset.type);
+      break;
+
+    case 'day-shot':
+      addShot(el.dataset.type, el.dataset.date);
+      openDayModal(el.dataset.date);
+      break;
+
+    case 'undo-shot': {
+      if (!state.shots.length) { toast('Снимков ещё нет'); return; }
+      const last = [...state.shots].sort((a, b) => new Date(b.ts) - new Date(a.ts))[0];
+      state.shots = state.shots.filter((s) => s.id !== last.id);
+      save();
+      render();
+      toast(`Удалён снимок ${fmtDateTime(last.ts)} · ${last.type === 'klt' ? 'КЛКТ' : 'РВГ'}`);
+      break;
+    }
+
+    case 'delete-shot':
+      deleteShot(el.dataset.id, el.dataset.day || null);
+      break;
+
+    case 'open-order':
+      openOrderModal();
+      break;
+
+    case 'quick-order':
+      closeModal();
+      openOrderModal();
+      break;
+
+    case 'edit-order':
+      openOrderModal(el.dataset.id);
+      break;
+
+    case 'delete-order':
+      deleteOrder(el.dataset.id);
+      break;
+
+    case 'order-status':
+      setOrderStatus(el.dataset.id, el.dataset.status);
+      break;
+
+    case 'preset-pick': {
+      const form = el.closest('form');
+      if (!form) return;
+      form.elements.name.value = el.dataset.name;
+      form.elements.price.value = el.dataset.price;
+      updateOrderTotal(form);
+      break;
+    }
+
+    case 'preset-delete': {
+      state.settings.presets = state.settings.presets.filter((p) => p.id !== el.dataset.id);
+      save();
+      render();
+      toast('Шаблон удалён');
+      break;
+    }
+
+    case 'quick-add':
+      openQuickModal();
+      break;
+
+    case 'quick-start':
+      closeModal();
+      state.activeShift = { start: new Date().toISOString(), rate: state.settings.hourlyRate, breaks: [] };
+      save();
+      ui.view = 'shift';
+      render(true);
+      toast('Смена началась');
+      break;
+
+    case 'open-day':
+      openDayModal(el.dataset.date);
+      break;
+
+    case 'day-add-shift':
+      openShiftModal(null, { date: el.dataset.date, returnDay: el.dataset.date });
+      break;
+
+    case 'day-add-order':
+      openOrderModal(null, { date: el.dataset.date, returnDay: el.dataset.date });
+      break;
+
+    case 'modal-close':
+      closeModal();
+      break;
+
+    case 'skip-onboarding':
+      state.settings.onboarded = true;
+      save();
+      closeModal();
+      toast('Можно настроить позже в разделе «Настройки»');
+      break;
+
+    case 'filter':
+      ui.filter = el.dataset.filter;
+      render();
+      break;
+
+    case 'export':
+      exportData();
+      break;
+
+    case 'import':
+      $('#importFile')?.click();
+      break;
+
+    case 'demo':
+      loadDemo();
+      break;
+
+    case 'clear':
+      clearRecords();
+      break;
+
+    case 'install':
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        deferredPrompt = null;
+      }
+      break;
+
+    default:
+      break;
+  }
+});
+
+/* ---------- конфетти ---------- */
+
+function confetti() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const canvas = $('#fx');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const css = getComputedStyle(document.documentElement);
+  const colors = [
+    css.getPropertyValue('--accent').trim(),
+    css.getPropertyValue('--accent-2').trim(),
+    '#ffc46b',
+    '#ffffff',
+  ].filter(Boolean);
+
+  const parts = Array.from({ length: 80 }, () => ({
+    x: window.innerWidth / 2 + (Math.random() - 0.5) * 160,
+    y: window.innerHeight * 0.34,
+    vx: (Math.random() - 0.5) * 10,
+    vy: -Math.random() * 10 - 3,
+    g: 0.34,
+    r: Math.random() * 4 + 2,
+    rot: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 0.36,
+    c: colors[Math.floor(Math.random() * colors.length)],
+    life: 1,
+  }));
+
+  let prev = performance.now();
+  let raf = 0;
+
+  function frame(now) {
+    const dt = Math.min(32, now - prev) / 16;
+    prev = now;
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    let alive = false;
+
+    for (const p of parts) {
+      p.vy += p.g * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vr * dt;
+      p.life -= 0.008 * dt;
+      if (p.life <= 0) continue;
+      if (p.y < window.innerHeight + 30) alive = true;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.c;
+      ctx.fillRect(-p.r, -p.r, p.r * 2, p.r * 2.4);
+      ctx.restore();
+    }
+
+    if (alive) raf = requestAnimationFrame(frame);
+    else ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  }
+
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
+/* ---------- тосты ---------- */
+
+function toast(message, type = 'ok') {
+  const root = $('#toastRoot');
+  if (!root) return;
+  const node = document.createElement('div');
+  node.className = `toast ${type === 'err' ? 'err' : ''}`;
+  node.innerHTML = `<svg class="ic ic-16"><use href="#i-${type === 'err' ? 'info' : 'check'}"></use></svg><span>${esc(message)}</span>`;
+  root.appendChild(node);
+  setTimeout(() => {
+    node.classList.add('is-out');
+    setTimeout(() => node.remove(), 240);
+  }, 2600);
+}
+
+/* ---------- демо-данные ---------- */
+
+function demoState() {
+  const st = defaultState();
+  st.settings.userName = 'Аня';
+  st.settings.onboarded = true;
+
+  const today = new Date();
+  const start = new Date(today);
+  start.setDate(start.getDate() - 48);
+  start.setHours(12, 0, 0, 0);
+
+  const surnames = ['Орлова', 'Ким', 'Савельев', 'Морозова', 'Ли', 'Ковалёв', 'Петрова', 'Чен', 'Волков', 'Белова'];
+  const notes = ['', '', '', 'подмена', 'вторая смена', ''];
+
+  for (let d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
+    const dow = d.getDay();
+    const iso = isoDate(d);
+    if (dow === 0) continue;
+    if (dow === 6 && Math.random() < 0.55) continue;
+
+    const shortDay = dow === 3;
+    const endHour = shortDay ? 14 : (dow === 5 ? 17 : 18);
+    if (iso !== todayISO()) {
+      st.shifts.push({
+        id: uid(),
+        date: iso,
+        start: '09:00',
+        end: `${pad2(endHour)}:00`,
+        breakMin: shortDay ? 0 : 60,
+        rate: 450,
+        note: notes[Math.floor(Math.random() * notes.length)],
+      });
+    }
+
+    const klt = Math.random() < 0.5 ? 0 : Math.floor(Math.random() * 4);
+    const rvg = Math.floor(Math.random() * 6);
+    for (let i = 0; i < klt; i += 1) {
+      const ts = new Date(d);
+      ts.setHours(10 + Math.floor(Math.random() * 6), Math.floor(Math.random() * 60));
+      st.shots.push({ id: uid(), ts: ts.toISOString(), type: 'klt', price: 250 });
+    }
+    for (let i = 0; i < rvg; i += 1) {
+      const ts = new Date(d);
+      ts.setHours(9 + Math.floor(Math.random() * 7), Math.floor(Math.random() * 60));
+      st.shots.push({ id: uid(), ts: ts.toISOString(), type: 'rvg', price: 150 });
+    }
+  }
+
+  const presetNames = [
+    ['Хирургический шаблон', 1500],
+    ['Навигационный шаблон', 2200],
+    ['Шаблон под имплант', 1800],
+    ['Каппа / ретейнер', 900],
+  ];
+
+  // Сегодняшняя смена «идёт» — чтобы сразу было видно живой таймер.
+  const now = new Date();
+  const startToday = new Date(now);
+  startToday.setHours(9, 0, 0, 0);
+  if (startToday > now) startToday.setTime(now.getTime() - 90 * 60000);
+  const breaks = [];
+  if (now.getHours() > 14 || (now.getHours() === 14 && now.getMinutes() >= 15)) {
+    const breakStart = new Date(now);
+    breakStart.setHours(13, 0, 0, 0);
+    const breakEnd = new Date(now);
+    breakEnd.setHours(13, 45, 0, 0);
+    breaks.push({ start: breakStart.toISOString(), end: breakEnd.toISOString() });
+  }
+  st.activeShift = { start: startToday.toISOString(), rate: 450, breaks };
+
+  for (let i = 0; i < 16; i += 1) {
+    const dt = new Date(today);
+    dt.setDate(dt.getDate() - Math.floor(Math.random() * 34) - 1);
+    const preset = presetNames[Math.floor(Math.random() * presetNames.length)];
+    const status = i < 3 ? 'work' : i < 7 ? 'done' : 'paid';
+    st.orders.push({
+      id: uid(),
+      name: preset[0],
+      patient: `${surnames[Math.floor(Math.random() * surnames.length)]} ${String.fromCharCode(1040 + Math.floor(Math.random() * 32))}.`,
+      date: isoDate(dt),
+      qty: Math.random() < 0.2 ? 2 : 1,
+      price: preset[1],
+      status,
+      note: '',
+      createdAt: new Date(dt.getTime() + 10 * 3600000).toISOString(),
+    });
+  }
+
+  return st;
+}
+
+/* ---------- PWA ---------- */
+
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  if (ui.view === 'settings') render();
+});
+
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW:', err));
+  });
+}
+
+/* ---------- рендеры ---------- */
+
+const VIEWS = {
+  overview: renderOverview,
+  shift: renderShift,
+  shots: renderShots,
+  templates: renderTemplates,
+  settings: renderSettings,
+};
+
+/* ---------- старт ---------- */
+
+function syncHash() {
+  try {
+    history.replaceState(null, '', `#${ui.view}`);
+  } catch (err) { /* file:// может запрещать */ }
+}
+
+const hashView = location.hash.replace('#', '');
+if (NAV.some((n) => n.id === hashView)) ui.view = hashView;
+
+let renderedDay = todayISO();
+
+if (demoMode) {
+  state = demoState();
+}
+applyTheme();
+render();
+updateChrome();
+syncHash();
+setInterval(tick, 1000);
+setInterval(() => {
+  if (todayISO() !== renderedDay) {
+    renderedDay = todayISO();
+    render();
+  }
+}, 30000);
+registerSW();
+
+if (!demoMode && !state.settings.onboarded) {
+  setTimeout(openOnboarding, 350);
+}
+
+window.addEventListener('storage', (e) => {
+  if (e.key !== STORAGE_KEY) return;
+  const next = loadState();
+  if (next) {
+    state = next;
+    applyTheme();
+    render();
+  }
+});
+
+window.addEventListener('hashchange', () => {
+  const next = location.hash.replace('#', '');
+  if (next !== ui.view && NAV.some((n) => n.id === next)) {
+    ui.view = next;
+    render(true);
+    window.scrollTo(0, 0);
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.activeShift) {
+    render();
+  }
+});
