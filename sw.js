@@ -1,12 +1,12 @@
 /* ДентПульс — service worker
    Кэширует оболочку приложения, чтобы оно работало без интернета. */
 
-const CACHE = 'dentpulse-v1';
+const CACHE = 'dentpulse-v2';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=2',
+  './app.js?v=2',
   './manifest.webmanifest',
   './fonts/manrope-cyr.woff2',
   './fonts/manrope-lat.woff2',

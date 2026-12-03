@@ -44,6 +44,12 @@
       "short_name": "Смена",
       "url": "./index.html#shift",
       "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Отчёт за период",
+      "short_name": "Отчёт",
+      "url": "./index.html#report",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
 
@@ -128,6 +128,18 @@
   <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.2M12 7.9h.01"/>
   </symbol>
+  <symbol id="i-report" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/>
+    <path d="M14 3.5v4h4M8 12h7M8 15.5h7M8 8.5h3"/>
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="8" width="11" height="12" rx="2"/>
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/>
+  </symbol>
+  <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/>
+    <path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/>
+  </symbol>
 </svg>
 
 <div class="aurora" aria-hidden="true">
@@ -168,7 +180,7 @@
       <div class="top-actions">
         <span class="today-chip" id="todayChip"><svg class="ic ic-15"><use href="#i-calendar"></use></svg><span id="todayLabel">сегодня</span></span>
         <span class="demo-badge" id="demoBadge" hidden>демо</span>
-        <button class="icon-btn" data-act="toggle-theme" id="themeBtn" aria-label="Переключить тему" title="Тема"><svg class="ic ic-18"><use href="#i-moon"></use></svg></button>
+        <button class="icon-btn" data-act="nav" data-view="settings" aria-label="Настройки" title="Настройки"><svg class="ic ic-18"><use href="#i-settings"></use></svg></button>
         <button class="btn btn-primary btn-sm quick-add-btn" data-act="quick-add">
           <svg class="ic ic-16"><use href="#i-plus"></use></svg><span>Добавить</span>
         </button>
@@ -187,6 +199,6 @@
 
 <noscript><p style="padding:24px;font-family:sans-serif">Для работы приложения нужен включённый JavaScript.</p></noscript>
 
-<script src="app.js"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

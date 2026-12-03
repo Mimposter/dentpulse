@@ -40,6 +40,16 @@ const daysInMonth = (ym) => {
   const [y, m] = ym.split('-').map(Number);
   return new Date(y, m, 0).getDate();
 };
+const startOfMonth = (ym) => `${ym}-01`;
+const endOfMonth = (ym) => `${ym}-${pad2(daysInMonth(ym))}`;
+const hm = (t) => {
+  const [h, m] = String(t || '0:0').split(':').map(Number);
+  return `${h || 0}:${pad2(m || 0)}`;
+};
+const hoursNum = (value) => {
+  const h = Math.round((Number(value) || 0) * 10) / 10;
+  return String(h).replace('.', ',');
+};
 const monthTitle = (ym) => {
   const [y, m] = ym.split('-').map(Number);
   return `${MONTHS[m - 1]} ${y}`;
@@ -149,6 +159,7 @@ function defaultSettings() {
     goalMoney: 60000,
     theme: 'dark',
     accent: 'mint',
+    role: 'assistant',
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     onboarded: false,
   };
@@ -170,7 +181,11 @@ function normalizeState(raw) {
   if (!raw || typeof raw !== 'object') return base;
 
   const next = { ...base, ...raw };
-  next.settings = { ...base.settings, ...(raw.settings || {}) };
+  const rawSettings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  next.settings = { ...base.settings, ...rawSettings };
+  // Старые установки (без роли) принадлежат технику — шаблоны остаются видимыми.
+  if (!rawSettings.role) next.settings.role = 'both';
+  if (!['assistant', 'both'].includes(next.settings.role)) next.settings.role = 'assistant';
   next.settings.hourlyRate = Math.max(0, Number(next.settings.hourlyRate) || 0);
   next.settings.priceKlt = Math.max(0, Number(next.settings.priceKlt) || 0);
   next.settings.priceRvg = Math.max(0, Number(next.settings.priceRvg) || 0);
@@ -204,6 +219,7 @@ function normalizeState(raw) {
       ts: s.ts,
       type: s.type,
       price: Math.max(0, Number(s.price) || 0),
+      patient: String(s.patient || '').slice(0, 60),
     }));
 
   next.orders = (Array.isArray(raw.orders) ? raw.orders : [])
@@ -254,7 +270,12 @@ const ui = {
   view: 'overview',
   month: params.get('month') && /^\d{4}-\d{2}$/.test(params.get('month')) ? params.get('month') : currentYm(),
   filter: 'all',
+  patient: '',
+  reportFrom: startOfMonth(currentYm()),
+  reportTo: endOfMonth(currentYm()),
 };
+
+const isTech = () => state.settings.role === 'both';
 
 function save() {
   if (demoMode) return;
@@ -312,7 +333,7 @@ function monthStats(ym) {
   const out = {
     hours: 0, shiftMoney: 0, days: new Set(), shiftCount: 0,
     klt: 0, rvg: 0, shotMoney: 0, ordersMoney: 0, ordersCount: 0,
-    workCount: 0, paidOrders: 0, totalMoney: 0,
+    workCount: 0, paidOrders: 0, assistantMoney: 0, totalMoney: 0,
   };
 
   for (const s of state.shifts) {
@@ -339,17 +360,20 @@ function monthStats(ym) {
     out.shotMoney += s.price;
   }
 
-  for (const o of state.orders) {
-    if (o.status === 'work' && ymOf(o.date) === ym) out.workCount += 1;
-    if (ymOf(o.date) !== ym) continue;
-    if (o.status === 'done' || o.status === 'paid') {
-      out.ordersMoney += o.qty * o.price;
-      out.ordersCount += 1;
-      if (o.status === 'paid') out.paidOrders += 1;
+  if (isTech()) {
+    for (const o of state.orders) {
+      if (o.status === 'work' && ymOf(o.date) === ym) out.workCount += 1;
+      if (ymOf(o.date) !== ym) continue;
+      if (o.status === 'done' || o.status === 'paid') {
+        out.ordersMoney += o.qty * o.price;
+        out.ordersCount += 1;
+        if (o.status === 'paid') out.paidOrders += 1;
+      }
     }
   }
 
-  out.totalMoney = out.shiftMoney + out.shotMoney + out.ordersMoney;
+  out.assistantMoney = out.shiftMoney + out.shotMoney;
+  out.totalMoney = out.assistantMoney + out.ordersMoney;
   return out;
 }
 
@@ -378,10 +402,12 @@ function dayStats(iso) {
     out.shotMoney += s.price;
   }
 
-  for (const o of state.orders) {
-    if (o.date !== iso) continue;
-    out.orders.push(o);
-    if (o.status === 'done' || o.status === 'paid') out.ordersMoney += o.qty * o.price;
+  if (isTech()) {
+    for (const o of state.orders) {
+      if (o.date !== iso) continue;
+      out.orders.push(o);
+      if (o.status === 'done' || o.status === 'paid') out.ordersMoney += o.qty * o.price;
+    }
   }
 
   out.earnings = out.shiftMoney + out.shotMoney + out.ordersMoney;
@@ -421,6 +447,7 @@ function last7() {
 }
 
 function unpaidTotal() {
+  if (!isTech()) return 0;
   return state.orders.filter((o) => o.status === 'done').reduce((sum, o) => sum + o.qty * o.price, 0);
 }
 
@@ -437,8 +464,18 @@ const NAV = [
   { id: 'shift', label: 'Смена', icon: 'clock' },
   { id: 'shots', label: 'Снимки', icon: 'scan' },
   { id: 'templates', label: 'Шаблоны', icon: 'printer' },
-  { id: 'settings', label: 'Настройки', icon: 'settings' },
+  { id: 'report', label: 'Отчёт', icon: 'report' },
 ];
+
+const SETTINGS_ITEM = { id: 'settings', label: 'Настройки', icon: 'settings' };
+
+function navItems() {
+  return NAV.filter((n) => n.id !== 'templates' || isTech());
+}
+
+function canView(id) {
+  return id === 'settings' || navItems().some((n) => n.id === id);
+}
 
 const view = $('#view');
 
@@ -452,17 +489,22 @@ function applyTheme() {
 
 function navMarkup(kind) {
   const cls = kind === 'rail' ? 'rail-link' : 'tab';
-  return NAV.map((n) => `
-    <button class="${cls} ${n.id === ui.view ? 'is-active' : ''}" data-act="nav" data-view="${n.id}"${n.id === ui.view ? ' aria-current="page"' : ''}>
+  const items = kind === 'rail' ? [...navItems(), SETTINGS_ITEM] : navItems();
+  return items.map((n) => `
+    <button class="${cls} ${n.id === ui.view ? 'is-active' : ''} ${n.id === 'settings' ? 'rail-settings' : ''}" data-act="nav" data-view="${n.id}"${n.id === ui.view ? ' aria-current="page"' : ''}>
       <svg class="ic"><use href="#i-${n.icon}"></use></svg><span>${n.label}</span>
     </button>`).join('');
 }
 
 function updateChrome() {
+  document.body.dataset.view = ui.view;
   const rail = $('#railNav');
   const tabbar = $('#tabbar');
   if (rail) rail.innerHTML = navMarkup('rail');
-  if (tabbar) tabbar.innerHTML = navMarkup('tab');
+  if (tabbar) {
+    tabbar.style.setProperty('--tab-count', String(navItems().length));
+    tabbar.innerHTML = navMarkup('tab');
+  }
 
   const label = $('#monthLabel');
   if (label) label.textContent = monthTitle(ui.month);
@@ -472,13 +514,6 @@ function updateChrome() {
 
   const demoBadge = $('#demoBadge');
   if (demoBadge) demoBadge.hidden = !demoMode;
-
-  const themeBtn = $('#themeBtn');
-  if (themeBtn) {
-    const next = state.settings.theme === 'dark' ? 'sun' : 'moon';
-    themeBtn.innerHTML = `<svg class="ic ic-18"><use href="#i-${next}"></use></svg>`;
-    themeBtn.setAttribute('aria-label', state.settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема');
-  }
 
   const mini = $('#railMini');
   if (mini) {
@@ -493,6 +528,7 @@ function updateChrome() {
 }
 
 function render(animate = false) {
+  if (!canView(ui.view)) ui.view = 'overview';
   updateChrome();
   const renderer = VIEWS[ui.view] || VIEWS.overview;
   view.innerHTML = renderer();
@@ -551,7 +587,9 @@ function heroSub() {
   if (!a) {
     const t = dayStats(todayISO());
     if (t.earnings > 0) return `Сегодня уже <b>${money(t.earnings)}</b> — записи сохраняются автоматически.`;
-    return 'Новый день — новые снимки и шаблоны. Начните смену или добавьте первую запись.';
+    return isTech()
+      ? 'Новый день — новые снимки и шаблоны. Начните смену или добавьте первую запись.'
+      : 'Новый день — новые снимки. Начните смену или добавьте первую запись.';
   }
   if (isPaused()) {
     return `Перерыв с <b>${fmtDateTime(a.breaks.find((b) => !b.end).start)}</b>. Таймер остановлен — можно выдохнуть.`;
@@ -569,6 +607,7 @@ function renderOverview() {
   const dailyGoal = Math.max(1, Math.round((st.goalHours || 160) / 20));
   const goalMoney = st.goalMoney || 1;
   const streakN = streak();
+  const tech = isTech();
 
   return `
   <section class="hero panel">
@@ -597,7 +636,7 @@ function renderOverview() {
     </div>
   </section>
 
-  <div class="stats-grid">
+  <div class="stats-grid ${tech ? '' : 'columns-3'}">
     ${statCard({
       label: 'Часы за месяц',
       value: fmtH(m.hours),
@@ -609,7 +648,7 @@ function renderOverview() {
     ${statCard({
       label: 'Доход за месяц',
       value: `${nf.format(Math.round(m.totalMoney))} <small>${esc(st.currency)}</small>`,
-      sub: `цель ${money(goalMoney)}`,
+      sub: tech ? `цель ${money(goalMoney)} · техника ${money(m.ordersMoney)}` : `цель ${money(goalMoney)}`,
       icon: 'wallet',
       color: 'var(--accent-2)',
       bar: m.totalMoney / goalMoney,
@@ -621,13 +660,13 @@ function renderOverview() {
       icon: 'scan',
       color: 'var(--sky)',
     })}
-    ${statCard({
-      label: 'Шаблоны',
+    ${tech ? statCard({
+      label: 'Техническая работа',
       value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(st.currency)}</small>`,
       sub: `${m.workCount} в работе · ${money(unpaidTotal())} не оплачено`,
       icon: 'printer',
       color: 'var(--warn)',
-    })}
+    }) : ''}
   </div>
 
   <div class="two-col">
@@ -678,6 +717,7 @@ function chartCard() {
 }
 
 function donutCard(m) {
+  const tech = isTech();
   const total = m.totalMoney || 0;
   const p1 = total ? (m.shiftMoney / total) * 100 : 0;
   const p2 = total ? (m.shotMoney / total) * 100 : 0;
@@ -697,7 +737,7 @@ function donutCard(m) {
       <div class="legend">
         ${legendRow('Смена', money(m.shiftMoney), 'var(--accent)')}
         ${legendRow('Снимки', money(m.shotMoney), 'var(--accent-2)')}
-        ${legendRow('Шаблоны', money(m.ordersMoney), 'var(--sky)')}
+        ${tech ? legendRow('Шаблоны', money(m.ordersMoney), 'var(--sky)') : ''}
       </div>
     </div>
   </section>`;
@@ -784,16 +824,18 @@ function buildActivity() {
     });
   }
 
-  for (const o of state.orders) {
-    events.push({
-      ts: new Date(o.createdAt || `${o.date}T12:00:00`).getTime(),
-      type: 'order',
-      icon: 'printer',
-      title: o.name,
-      meta: `${relativeDate(o.date)} · ${statusLabel(o.status)}`,
-      amount: o.qty * o.price,
-      pending: o.status === 'work',
-    });
+  if (isTech()) {
+    for (const o of state.orders) {
+      events.push({
+        ts: new Date(o.createdAt || `${o.date}T12:00:00`).getTime(),
+        type: 'order',
+        icon: 'printer',
+        title: o.name,
+        meta: `${relativeDate(o.date)} · ${statusLabel(o.status)}`,
+        amount: o.qty * o.price,
+        pending: o.status === 'work',
+      });
+    }
   }
 
   return events.sort((a, b) => b.ts - a.ts).slice(0, 7);
@@ -936,12 +978,21 @@ function renderShots() {
     <div>
       <p class="eyebrow">${monthTitle(ui.month)}</p>
       <h1>Снимки</h1>
-      <p class="page-sub">Один тап — один снимок. Цены меняются в настройках.</p>
+      <p class="page-sub">Один тап — один снимок. Фамилия попадёт в отчёт.</p>
     </div>
     <div class="page-actions">
       <button class="btn btn-ghost btn-sm" data-act="undo-shot"><svg class="ic ic-16"><use href="#i-undo"></use></svg>Отменить</button>
     </div>
   </header>
+
+  <section class="panel patient-panel">
+    <div class="patient-row">
+      <span class="patient-ico"><svg class="ic"><use href="#i-user"></use></svg></span>
+      <input id="patientInput" name="patient" value="${esc(ui.patient)}" placeholder="Фамилия пациента" maxlength="60" autocomplete="off" autocapitalize="words" aria-label="Фамилия пациента">
+      <button class="patient-clear" data-act="clear-patient" aria-label="Очистить фамилию" ${ui.patient.trim() ? '' : 'hidden'}><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <p class="patient-hint">Введите фамилию — она попадёт в снимок и в <b>отчёт</b>. Можно оставить пустым.</p>
+  </section>
 
   <div class="shot-grid">
     ${shotCard('klt', 'КЛКТ', 'Конусно-лучевая томография', t.klt, m.klt, kltMoney, state.settings.priceKlt, 'scan')}
@@ -964,11 +1015,12 @@ function renderShots() {
         <div class="log-row">
           <span class="log-time">${fmtDateTime(s.ts)}</span>
           <span class="log-badge t-${s.type}"><svg class="ic"><use href="#i-${s.type === 'klt' ? 'scan' : 'camera'}"></use></svg></span>
-          <span class="log-name">${s.type === 'klt' ? 'КЛКТ' : 'РВГ'}</span>
+          <span class="log-name">${s.type === 'klt' ? 'КЛКТ' : 'РВГ'}<span class="log-patient">${s.patient ? `· ${esc(s.patient)}` : '· без фамилии'}</span></span>
           <span class="log-amt">+${money(s.price)}</span>
+          <button class="icon-mini" data-act="edit-shot" data-id="${s.id}" aria-label="Изменить снимок"><svg class="ic"><use href="#i-pencil"></use></svg></button>
           <button class="icon-mini danger" data-act="delete-shot" data-id="${s.id}" aria-label="Удалить снимок"><svg class="ic"><use href="#i-trash"></use></svg></button>
         </div>`).join('')}</div>`
-      : emptyState('camera', 'Сегодня ещё нет снимков', 'Нажмите на большую кнопку выше — запись появится мгновенно.')}
+      : emptyState('camera', 'Сегодня ещё нет снимков', 'Введите фамилию и нажмите на большую кнопку выше — запись появится мгновенно.')}
     </section>
 
     <section class="panel">
@@ -1092,6 +1144,196 @@ function orderCard(o) {
   </article>`;
 }
 
+/* ---------- экран: отчёт ---------- */
+
+function dmy(iso) {
+  const d = parseDay(iso);
+  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`;
+}
+
+function surnameList(shots) {
+  const map = new Map();
+  for (const shot of shots) {
+    const name = String(shot.patient || '').trim();
+    const key = name || 'без фамилии';
+    map.set(key, (map.get(key) || 0) + 1);
+  }
+  return Array.from(map.entries())
+    .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name))
+    .join(', ');
+}
+
+function buildReport(from, to) {
+  if (!from || !to) return { text: '', rows: 0, invalid: true };
+  const start = parseDay(from);
+  const end = parseDay(to);
+  if (start > end) return { text: '', rows: 0, invalid: true };
+
+  const lines = [];
+  let totalHours = 0;
+  let totalShifts = 0;
+  let totalKlt = 0;
+  let totalRvg = 0;
+  let days = 0;
+
+  for (const cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
+    const iso = isoDate(cursor);
+    const shifts = state.shifts
+      .filter((s) => s.date === iso)
+      .sort((a, b) => toMin(a.start) - toMin(b.start));
+    if (iso === todayISO() && state.activeShift) {
+      const activeStart = new Date(state.activeShift.start);
+      if (isoDate(activeStart) === iso) {
+        const now = new Date();
+        shifts.push({
+          id: '__active',
+          date: iso,
+          start: `${pad2(activeStart.getHours())}:${pad2(activeStart.getMinutes())}`,
+          end: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`,
+          breakMin: Math.round(activeBreakMs() / 60000),
+          rate: Number(state.activeShift.rate) || null,
+        });
+        shifts.sort((a, b) => toMin(a.start) - toMin(b.start));
+      }
+    }
+    const shots = state.shots
+      .filter((s) => localDateOf(s.ts) === iso)
+      .sort((a, b) => new Date(a.ts) - new Date(b.ts));
+    if (!shifts.length && !shots.length) continue;
+
+    const hours = shifts.reduce((sum, s) => sum + shiftHours(s), 0);
+    const ranges = shifts.map((s) => `${hm(s.start)}-${hm(s.end)}`).join(', ');
+    const klt = shots.filter((s) => s.type === 'klt');
+    const rvg = shots.filter((s) => s.type === 'rvg');
+
+    const parts = [
+      `${pad2(cursor.getDate())}.${pad2(cursor.getMonth() + 1)}`,
+      ranges || '—',
+      `(${hoursNum(hours)})`,
+    ];
+    if (klt.length) parts.push(`${klt.length} КТ (${surnameList(klt)})`);
+    if (rvg.length) parts.push(`${rvg.length} приц (${surnameList(rvg)})`);
+
+    lines.push(parts.join(' '));
+    days += 1;
+    totalHours += hours;
+    totalShifts += shifts.length;
+    totalKlt += klt.length;
+    totalRvg += rvg.length;
+  }
+
+  const head = `Отчёт за ${dmy(from)} — ${dmy(to)}`;
+  if (!lines.length) {
+    return { text: `${head}\n\nЗа этот период записей нет.`, rows: 0, days: 0, hours: 0, shifts: 0, klt: 0, rvg: 0 };
+  }
+  const summary = `Всего: ${totalShifts} ${shiftsWord(totalShifts)} · ${hoursNum(totalHours)} ч · ${totalKlt} КТ · ${totalRvg} приц`;
+  return {
+    text: `${head}\n${summary}\n\n${lines.join('\n')}`,
+    rows: lines.length,
+    days,
+    hours: totalHours,
+    shifts: totalShifts,
+    klt: totalKlt,
+    rvg: totalRvg,
+  };
+}
+
+function renderReport() {
+  const info = buildReport(ui.reportFrom, ui.reportTo);
+  const canShare = typeof navigator.share === 'function';
+
+  return `
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">За период</p>
+      <h1>Отчёт</h1>
+      <p class="page-sub">Дни, часы, КТ и прицельные снимки с фамилиями</p>
+    </div>
+    <div class="page-actions">
+      <button class="btn btn-primary btn-sm" data-act="download-report" ${info.rows ? '' : 'disabled'}><svg class="ic ic-16"><use href="#i-download"></use></svg>Скачать .txt</button>
+      <button class="btn btn-ghost btn-sm" data-act="copy-report" ${info.rows ? '' : 'disabled'}><svg class="ic ic-16"><use href="#i-copy"></use></svg>Копировать</button>
+      ${canShare ? `<button class="btn btn-ghost btn-sm" data-act="share-report" ${info.rows ? '' : 'disabled'}><svg class="ic ic-16"><use href="#i-share"></use></svg>Поделиться</button>` : ''}
+    </div>
+  </header>
+
+  <section class="panel report-controls">
+    <div class="report-presets">
+      <button class="filter-btn" data-act="report-preset" data-preset="current">Этот месяц</button>
+      <button class="filter-btn" data-act="report-preset" data-preset="prev">Прошлый месяц</button>
+      <button class="filter-btn" data-act="report-preset" data-preset="7">Последние 7 дней</button>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label for="reportFrom">С даты</label><input id="reportFrom" type="date" data-report="from" value="${ui.reportFrom}"></div>
+      <div class="field"><label for="reportTo">По дату</label><input id="reportTo" type="date" data-report="to" value="${ui.reportTo}"></div>
+    </div>
+    <div class="report-meta">
+      <span>Дней: <b>${info.rows}</b></span>
+      <span>Смен: <b>${info.shifts || 0}</b></span>
+      <span>Часов: <b>${hoursNum(info.hours || 0)}</b></span>
+      <span>КТ: <b>${info.klt || 0}</b></span>
+      <span>Прицельных: <b>${info.rvg || 0}</b></span>
+    </div>
+    ${info.invalid ? '<p class="hint" style="margin-top:10px;color:var(--bad)">Дата начала позже даты конца — поменяйте период.</p>' : ''}
+    <p class="hint" style="margin-top:10px">Формат: день.месяц, время смены, часы в скобках, затем количество и фамилии. Например: <b>21.11 9:00-21:00 (12) 2 КТ (Харитонова, Будилова) 2 приц (Лесникова, Ступина)</b></p>
+  </section>
+
+  <section class="panel report-preview">
+    <div class="panel-head">
+      <h2 class="panel-title"><svg class="ic ic-18"><use href="#i-report"></use></svg>Предпросмотр</h2>
+      <span class="panel-note">${info.rows ? `${info.rows} дн.` : 'пусто'}</span>
+    </div>
+    ${info.rows ? `<div class="report-text">${esc(info.text)}</div>` : emptyState('report', info.invalid ? 'Проверьте период' : 'За этот период нет записей', info.invalid ? 'Дата начала должна быть раньше даты конца.' : 'Измените период или добавьте смены и снимки.')}
+  </section>`;
+}
+
+function downloadReport() {
+  const info = buildReport(ui.reportFrom, ui.reportTo);
+  if (!info.rows) { toast('За этот период нет записей', 'err'); return; }
+  const blob = new Blob([info.text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `otchet-${ui.reportFrom}_${ui.reportTo}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast('Отчёт скачан');
+}
+
+async function copyReport() {
+  const info = buildReport(ui.reportFrom, ui.reportTo);
+  if (!info.rows) { toast('За этот период нет записей', 'err'); return; }
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(info.text);
+    } else {
+      const area = document.createElement('textarea');
+      area.value = info.text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    toast('Отчёт скопирован');
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось скопировать отчёт', 'err');
+  }
+}
+
+async function shareReport() {
+  const info = buildReport(ui.reportFrom, ui.reportTo);
+  if (!info.rows) { toast('За этот период нет записей', 'err'); return; }
+  try {
+    await navigator.share({ title: 'Отчёт ДентПульс', text: info.text });
+  } catch (err) {
+    if (err && err.name !== 'AbortError') toast('Не удалось открыть «Поделиться»', 'err');
+  }
+}
+
 /* ---------- экран: настройки ---------- */
 
 function renderSettings() {
@@ -1103,7 +1345,7 @@ function renderSettings() {
     <div>
       <p class="eyebrow">Личные параметры</p>
       <h1>Настройки</h1>
-      <p class="page-sub">Ставки, цели, оформление и резервные копии</p>
+      <p class="page-sub">Роль, ставки, отчёты, оформление и копии</p>
     </div>
   </header>
 
@@ -1116,6 +1358,11 @@ function renderSettings() {
         <div class="field span-2">
           <label for="setName">Как вас зовут</label>
           <input id="setName" name="userName" value="${esc(st.userName)}" placeholder="Имя для приветствия" maxlength="30" autocomplete="given-name">
+        </div>
+        <div class="field span-2">
+          <label>Роль</label>
+          ${rolePicker(st.role)}
+          <p class="hint">Ассистент: смены, снимки, отчёты. «Ассистент + техник»: ещё шаблоны и заказы. Заказы сохраняются при смене роли.</p>
         </div>
         <div class="field">
           <label for="setRate">Ставка за час</label>
@@ -1145,7 +1392,7 @@ function renderSettings() {
       <button class="btn btn-primary btn-block" style="margin-top:14px">Сохранить настройки</button>
     </form>
 
-    <section class="panel set-card">
+    <section class="panel set-card ${isTech() ? '' : 'span-2'}">
       <div class="set-title"><svg class="ic ic-18"><use href="#i-spark"></use></svg>Оформление</div>
       <div class="seg">
         <button class="${st.theme === 'dark' ? 'is-active' : ''}" data-act="set-theme" data-theme="dark"><svg class="ic ic-16"><use href="#i-moon"></use></svg>Тёмная</button>
@@ -1160,7 +1407,7 @@ function renderSettings() {
       </div>
     </section>
 
-    <section class="panel set-card">
+    ${isTech() ? `<section class="panel set-card">
       <div class="set-title"><svg class="ic ic-18"><use href="#i-printer"></use></svg>Виды шаблонов</div>
       <p class="set-desc">Быстрый выбор при создании заказа. Цену можно изменить вручную.</p>
       <div class="preset-list">
@@ -1175,7 +1422,7 @@ function renderSettings() {
         <input name="price" type="number" min="0" step="50" inputmode="decimal" placeholder="Цена" required aria-label="Цена">
         <button class="icon-btn" type="submit" aria-label="Добавить шаблон"><svg class="ic ic-18"><use href="#i-plus"></use></svg></button>
       </form>
-    </section>
+    </section>` : ''}
 
     <section class="panel set-card span-2">
       <div class="set-title"><svg class="ic ic-18"><use href="#i-download"></use></svg>Данные</div>
@@ -1193,10 +1440,17 @@ function renderSettings() {
     <section class="panel set-card span-2">
       <div class="set-title"><svg class="ic ic-18"><use href="#i-info"></use></svg>Как это работает</div>
       <div class="install-steps" style="padding-left:18px">
-        <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ, «Шаблоны» — заказы на печать с оплатой. Все суммы складываются в доход месяца на главном экране.</p>
+        <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.0<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.1<br>Сделано для ассистента стоматолога</div>
     </section>
+  </div>`;
+}
+
+function rolePicker(role) {
+  return `<div class="role-pick">
+    <label><input type="radio" name="role" value="assistant" ${role === 'assistant' ? 'checked' : ''}><span><b>Ассистент</b><small>Смены и снимки</small></span></label>
+    <label><input type="radio" name="role" value="both" ${role === 'both' ? 'checked' : ''}><span><b>Ассистент + техник</b><small>Плюс шаблоны</small></span></label>
   </div>`;
 }
 
@@ -1264,7 +1518,7 @@ function openModal(html, opts = {}) {
   modalOnClose = opts.onClose || null;
 
   modalRoot.innerHTML = `<div class="modal-backdrop">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(opts.title || 'Окно')}">${html}</div>
+    <div class="modal" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(opts.title || 'Окно')}">${html}</div>
   </div>`;
 
   const backdrop = modalRoot.firstElementChild;
@@ -1276,9 +1530,9 @@ function openModal(html, opts = {}) {
   if (opts.onMount) opts.onMount(modalRoot);
 
   if (window.matchMedia('(pointer: fine)').matches) {
-    const first = modalRoot.querySelector('.modal-body input:not([type=hidden]), .modal-body select, .modal-body textarea')
-      || modalRoot.querySelector('button');
-    if (opts.autofocus !== false && first) setTimeout(() => first.focus({ preventScroll: true }), 80);
+    const first = modalRoot.querySelector('.modal-body input:not([type=hidden]):not([type=radio]), .modal-body select, .modal-body textarea');
+    const target = first || modalRoot.querySelector('.modal');
+    if (opts.autofocus !== false && target) setTimeout(() => target.focus({ preventScroll: true }), 80);
   }
 }
 
@@ -1450,6 +1704,62 @@ function updateOrderTotal(form) {
   if (out) out.textContent = money(qty * price);
 }
 
+/* ---------- модалка: снимок ---------- */
+
+function openShotModal(opts = {}) {
+  const shot = opts.id ? state.shots.find((x) => x.id === opts.id) : null;
+  if (opts.id && !shot) return;
+
+  const type = shot ? shot.type : (opts.type || 'klt');
+  const now = new Date();
+  const date = shot ? localDateOf(shot.ts) : (opts.date || todayISO());
+  const time = shot
+    ? `${pad2(new Date(shot.ts).getHours())}:${pad2(new Date(shot.ts).getMinutes())}`
+    : (date === todayISO() ? `${pad2(now.getHours())}:${pad2(now.getMinutes())}` : '12:00');
+  const patient = shot ? shot.patient : (opts.patient != null ? opts.patient : ui.patient);
+  const price = shot ? shot.price : (type === 'klt' ? state.settings.priceKlt : state.settings.priceRvg);
+  const returnDay = opts.returnDay || '';
+
+  openModal(`
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title">${shot ? 'Изменить снимок' : 'Новый снимок'}</h3>
+        <p class="modal-sub">${shot ? dateLabel(localDateOf(shot.ts)) : 'Фамилия попадёт в отчёт за период'}</p>
+      </div>
+      <div style="display:flex;gap:6px">
+        ${shot ? `<button class="icon-mini danger" data-act="delete-shot" data-id="${shot.id}" data-day="${returnDay}" aria-label="Удалить снимок"><svg class="ic"><use href="#i-trash"></use></svg></button>` : ''}
+        <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+      </div>
+    </div>
+    <form data-form="shot">
+      <input type="hidden" name="id" value="${shot ? shot.id : ''}">
+      <input type="hidden" name="returnDay" value="${returnDay}">
+      <div class="modal-body">
+        <div class="field">
+          <label>Тип снимка</label>
+          <div class="seg-radio">
+            <label><input type="radio" name="type" value="klt" ${type === 'klt' ? 'checked' : ''}><span>КЛКТ</span></label>
+            <label><input type="radio" name="type" value="rvg" ${type === 'rvg' ? 'checked' : ''}><span>Радиовизиография</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <label>Фамилия пациента</label>
+          <input name="patient" value="${esc(patient)}" placeholder="Например, Харитонова" maxlength="60" autocomplete="off" autocapitalize="words">
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>Дата</label><input type="date" name="date" value="${date}" required></div>
+          <div class="field"><label>Время</label><input type="time" name="time" value="${time}" required></div>
+          <div class="field span-2"><label>Цена за снимок</label><div class="unit"><input name="price" type="number" min="0" step="10" inputmode="decimal" value="${price}"><span>${esc(state.settings.currency)}</span></div></div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="modal-close">Отмена</button>
+        <button type="submit" class="btn btn-primary">${shot ? 'Сохранить' : 'Добавить'}</button>
+      </div>
+    </form>`,
+  { title: shot ? 'Снимок' : 'Новый снимок' });
+}
+
 /* ---------- модалка: день ---------- */
 
 function openDayModal(date) {
@@ -1482,11 +1792,13 @@ function openDayModal(date) {
       ${st.shots.map((s) => `<div class="day-row">
         <svg class="ic ic-16" style="color:${s.type === 'klt' ? 'var(--accent)' : 'var(--accent-2)'}"><use href="#i-${s.type === 'klt' ? 'scan' : 'camera'}"></use></svg>
         <span>${s.type === 'klt' ? 'КЛКТ' : 'РВГ'} · ${fmtDateTime(s.ts)}</span>
+        <span class="day-patient">${s.patient ? esc(s.patient) : 'без фамилии'}</span>
         <span class="muted">${money(s.price)}</span>
-        <button class="icon-mini danger" data-act="delete-shot" data-id="${s.id}" data-day="${date}"><svg class="ic"><use href="#i-trash"></use></svg></button>
+        <button class="icon-mini" data-act="edit-shot" data-id="${s.id}" data-day="${date}" aria-label="Изменить снимок"><svg class="ic"><use href="#i-pencil"></use></svg></button>
+        <button class="icon-mini danger" data-act="delete-shot" data-id="${s.id}" data-day="${date}" aria-label="Удалить снимок"><svg class="ic"><use href="#i-trash"></use></svg></button>
       </div>`).join('')}` : ''}
 
-    ${st.orders.length ? `<div class="modal-section-title">Шаблоны</div>
+    ${isTech() && st.orders.length ? `<div class="modal-section-title">Шаблоны</div>
       ${st.orders.map((o) => `<div class="day-row">
         <svg class="ic ic-16" style="color:var(--warn)"><use href="#i-printer"></use></svg>
         <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.name)}</span>
@@ -1494,11 +1806,11 @@ function openDayModal(date) {
         <span class="muted">${money(o.qty * o.price)}</span>
       </div>`).join('')}` : ''}
 
-    ${!st.shifts.length && !st.shots.length && !st.orders.length ? emptyState('calendar', 'День без записей', 'Добавьте смену или снимки за этот день.') : ''}
+    ${!st.shifts.length && !st.shots.length && !(isTech() && st.orders.length) ? emptyState('calendar', 'День без записей', 'Добавьте смену или снимки за этот день.') : ''}
 
-    <div class="day-add">
+    <div class="day-add ${isTech() ? '' : 'day-add-3'}">
       <button class="btn btn-ghost" data-act="day-add-shift" data-date="${date}"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Смена</button>
-      <button class="btn btn-ghost" data-act="day-add-order" data-date="${date}"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Заказ</button>
+      ${isTech() ? `<button class="btn btn-ghost" data-act="day-add-order" data-date="${date}"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Заказ</button>` : ''}
       <button class="btn btn-ghost" data-act="day-shot" data-type="klt" data-date="${date}">+ КЛКТ</button>
       <button class="btn btn-ghost" data-act="day-shot" data-type="rvg" data-date="${date}">+ РВГ</button>
     </div>`,
@@ -1522,10 +1834,10 @@ function openQuickModal() {
         <span class="qi" style="--qc:var(--accent-2)"><svg class="ic ic-20"><use href="#i-camera"></use></svg></span>
         <b>Радиовизиография</b><span>+${money(state.settings.priceRvg)}</span>
       </button>
-      <button class="quick-item" data-act="quick-order">
+      ${isTech() ? `<button class="quick-item" data-act="quick-order">
         <span class="qi" style="--qc:var(--warn)"><svg class="ic ic-20"><use href="#i-printer"></use></svg></span>
         <b>Заказ на печать</b><span>Шаблон для пациента</span>
-      </button>
+      </button>` : ''}
       <button class="quick-item" data-act="${state.activeShift ? 'nav-shift' : 'quick-start'}">
         <span class="qi" style="--qc:var(--sky)"><svg class="ic ic-20"><use href="#i-${state.activeShift ? 'clock' : 'play'}"></use></svg></span>
         <b>${state.activeShift ? 'Текущая смена' : 'Начать смену'}</b><span>${state.activeShift ? 'Таймер идёт' : 'Запустить таймер'}</span>
@@ -1542,12 +1854,17 @@ function openOnboarding() {
       <div>
         <p class="eyebrow" style="margin-bottom:6px">Добро пожаловать</p>
         <h3 class="modal-title">Настроим под вас</h3>
-        <p class="modal-sub">Имя и ставки — и можно начинать. Всё меняется в настройках.</p>
+        <p class="modal-sub">Роль, имя и ставки — и можно начинать. Всё меняется в настройках.</p>
       </div>
       <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
     </div>
     <form data-form="onboarding">
       <div class="modal-body">
+        <div class="field">
+          <label>Кто вы?</label>
+          ${rolePicker(state.settings.role)}
+          <p class="hint">Ассистент — смены и снимки. «Ассистент + техник» — ещё шаблоны и заказы. Роль меняется в настройках.</p>
+        </div>
         <div class="field"><label>Ваше имя</label><input name="userName" placeholder="Например, Аня" maxlength="30" autocomplete="given-name"></div>
         <div class="form-grid">
           <div class="field"><label>Ставка за час</label><div class="unit"><input name="hourlyRate" type="number" min="0" step="10" inputmode="decimal" value="${state.settings.hourlyRate}"><span>${esc(state.settings.currency)}</span></div></div>
@@ -1566,10 +1883,23 @@ function openOnboarding() {
 
 /* ---------- действия ---------- */
 
-function addShot(type, date = null) {
+function addShot(type, date = null, patient = null) {
   const price = type === 'klt' ? state.settings.priceKlt : state.settings.priceRvg;
-  const ts = date ? new Date(`${date}T12:00:00`).toISOString() : new Date().toISOString();
-  state.shots.push({ id: uid(), ts, type, price });
+  const name = String(patient != null ? patient : ui.patient || '').trim().slice(0, 60);
+  let ts;
+  if (date) {
+    const d = parseDay(date);
+    if (date === todayISO()) {
+      const now = new Date();
+      d.setHours(now.getHours(), now.getMinutes(), 0, 0);
+    } else {
+      d.setHours(12, 0, 0, 0);
+    }
+    ts = d.toISOString();
+  } else {
+    ts = new Date().toISOString();
+  }
+  state.shots.push({ id: uid(), ts, type, price, patient: name });
   save();
   render();
 
@@ -1580,7 +1910,7 @@ function addShot(type, date = null) {
     wrap.classList.add('bump');
   }
   if (navigator.vibrate) navigator.vibrate(8);
-  toast(`${type === 'klt' ? 'КЛКТ' : 'РВГ'} +1 · ${money(price)}`);
+  toast(`${type === 'klt' ? 'КЛКТ' : 'РВГ'} +1${name ? ` · ${name}` : ''} · ${money(price)}`);
 }
 
 async function finishShift() {
@@ -1729,7 +2059,9 @@ async function loadDemo() {
     danger: false,
   });
   if (!ok) return;
+  const keepRole = state.settings.role;
   state = demoState();
+  state.settings.role = keepRole;
   demoMode = false;
   save();
   applyTheme();
@@ -1839,6 +2171,35 @@ document.addEventListener('submit', (e) => {
     return;
   }
 
+  if (kind === 'shot') {
+    const fd = new FormData(form);
+    const id = String(fd.get('id') || '');
+    const type = String(fd.get('type') || 'klt');
+    const patient = String(fd.get('patient') || '').trim().slice(0, 60);
+    const date = String(fd.get('date') || '');
+    const time = String(fd.get('time') || '');
+    const price = Math.max(0, num(fd.get('price')));
+    const returnDay = String(fd.get('returnDay') || '');
+    if (!['klt', 'rvg'].includes(type)) { toast('Выберите тип снимка', 'err'); return; }
+    if (!date || !time) { toast('Укажите дату и время', 'err'); return; }
+    const when = new Date(`${date}T${time}:00`);
+    if (Number.isNaN(when.getTime())) { toast('Некорректная дата или время', 'err'); return; }
+
+    if (id) {
+      const shot = state.shots.find((x) => x.id === id);
+      if (shot) Object.assign(shot, { ts: when.toISOString(), type, patient, price });
+    } else {
+      state.shots.push({ id: uid(), ts: when.toISOString(), type, patient, price });
+      if (date === todayISO()) ui.patient = patient;
+    }
+    save();
+    closeModal();
+    render();
+    toast(id ? 'Снимок обновлён' : `${type === 'klt' ? 'КЛКТ' : 'РВГ'} +1${patient ? ` · ${patient}` : ''} · ${money(price)}`);
+    if (returnDay) openDayModal(returnDay);
+    return;
+  }
+
   if (kind === 'settings') {
     const fd = new FormData(form);
     const st = state.settings;
@@ -1849,8 +2210,11 @@ document.addEventListener('submit', (e) => {
     st.priceRvg = Math.max(0, num(fd.get('priceRvg')));
     st.goalHours = Math.max(1, num(fd.get('goalHours'), 160));
     st.goalMoney = Math.max(0, num(fd.get('goalMoney')));
+    st.role = String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant';
     save();
+    if (!canView(ui.view)) ui.view = 'overview';
     render();
+    syncHash();
     toast('Настройки сохранены');
     return;
   }
@@ -1874,15 +2238,23 @@ document.addEventListener('submit', (e) => {
     st.hourlyRate = Math.max(0, num(fd.get('hourlyRate'), st.hourlyRate));
     st.priceKlt = Math.max(0, num(fd.get('priceKlt'), st.priceKlt));
     st.priceRvg = Math.max(0, num(fd.get('priceRvg'), st.priceRvg));
+    st.role = String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant';
     st.onboarded = true;
     save();
     closeModal();
     render(true);
+    syncHash();
     toast('Готово! Можно работать');
   }
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'patientInput') {
+    ui.patient = String(e.target.value || '').slice(0, 60);
+    const clear = document.querySelector('[data-act="clear-patient"]');
+    if (clear) clear.hidden = !ui.patient.trim();
+    return;
+  }
   const shiftForm = e.target.closest('form[data-form="shift"]');
   if (shiftForm) updateShiftTotal(shiftForm);
   const orderForm = e.target.closest('form[data-form="order"]');
@@ -1890,6 +2262,18 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target.dataset && e.target.dataset.report) {
+    const key = e.target.dataset.report;
+    if (key === 'from') ui.reportFrom = e.target.value;
+    if (key === 'to') ui.reportTo = e.target.value;
+    render();
+    return;
+  }
+  const shotForm = e.target.closest('form[data-form="shot"]');
+  if (shotForm && e.target.name === 'type') {
+    const price = shotForm.querySelector('input[name="price"]');
+    if (price) price.value = e.target.value === 'klt' ? state.settings.priceKlt : state.settings.priceRvg;
+  }
   if (e.target.id === 'importFile' && e.target.files && e.target.files[0]) {
     importData(e.target.files[0]);
     e.target.value = '';
@@ -1913,6 +2297,7 @@ document.addEventListener('click', (e) => {
   switch (act) {
     case 'nav':
       closeModal();
+      if (!canView(el.dataset.view)) return;
       ui.view = el.dataset.view;
       ui.filter = 'all';
       render(true);
@@ -2013,17 +2398,26 @@ document.addEventListener('click', (e) => {
       break;
 
     case 'shot-add':
-      addShot(el.dataset.type, el.dataset.date || null);
+      addShot(el.dataset.type, el.dataset.date || null, ui.patient);
       break;
 
     case 'quick-shot':
       closeModal();
-      addShot(el.dataset.type);
+      openShotModal({ type: el.dataset.type, patient: ui.patient });
       break;
 
     case 'day-shot':
-      addShot(el.dataset.type, el.dataset.date);
-      openDayModal(el.dataset.date);
+      openShotModal({ type: el.dataset.type, date: el.dataset.date, returnDay: el.dataset.date });
+      break;
+
+    case 'edit-shot':
+      openShotModal({ id: el.dataset.id, returnDay: el.dataset.day || '' });
+      break;
+
+    case 'clear-patient':
+      ui.patient = '';
+      render();
+      setTimeout(() => document.getElementById('patientInput')?.focus(), 60);
       break;
 
     case 'undo-shot': {
@@ -2032,7 +2426,7 @@ document.addEventListener('click', (e) => {
       state.shots = state.shots.filter((s) => s.id !== last.id);
       save();
       render();
-      toast(`Удалён снимок ${fmtDateTime(last.ts)} · ${last.type === 'klt' ? 'КЛКТ' : 'РВГ'}`);
+      toast(`Удалён снимок ${fmtDateTime(last.ts)}${last.patient ? ` · ${last.patient}` : ''}`);
       break;
     }
 
@@ -2041,10 +2435,12 @@ document.addEventListener('click', (e) => {
       break;
 
     case 'open-order':
+      if (!isTech()) return;
       openOrderModal();
       break;
 
     case 'quick-order':
+      if (!isTech()) return;
       closeModal();
       openOrderModal();
       break;
@@ -2100,7 +2496,41 @@ document.addEventListener('click', (e) => {
       break;
 
     case 'day-add-order':
+      if (!isTech()) return;
       openOrderModal(null, { date: el.dataset.date, returnDay: el.dataset.date });
+      break;
+
+    case 'report-preset': {
+      const preset = el.dataset.preset;
+      const now = new Date();
+      if (preset === 'current') {
+        ui.reportFrom = startOfMonth(currentYm());
+        ui.reportTo = endOfMonth(currentYm());
+      } else if (preset === 'prev') {
+        const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const ym = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+        ui.reportFrom = startOfMonth(ym);
+        ui.reportTo = endOfMonth(ym);
+      } else if (preset === '7') {
+        const start = new Date(now);
+        start.setDate(start.getDate() - 6);
+        ui.reportFrom = isoDate(start);
+        ui.reportTo = isoDate(now);
+      }
+      render();
+      break;
+    }
+
+    case 'download-report':
+      downloadReport();
+      break;
+
+    case 'copy-report':
+      copyReport();
+      break;
+
+    case 'share-report':
+      shareReport();
       break;
 
     case 'modal-close':
@@ -2235,13 +2665,14 @@ function demoState() {
   const st = defaultState();
   st.settings.userName = 'Аня';
   st.settings.onboarded = true;
+  st.settings.role = 'both';
 
   const today = new Date();
   const start = new Date(today);
   start.setDate(start.getDate() - 48);
   start.setHours(12, 0, 0, 0);
 
-  const surnames = ['Орлова', 'Ким', 'Савельев', 'Морозова', 'Ли', 'Ковалёв', 'Петрова', 'Чен', 'Волков', 'Белова'];
+  const surnames = ['Орлова', 'Ким', 'Савельев', 'Морозова', 'Ли', 'Ковалёв', 'Петрова', 'Чен', 'Волков', 'Белова', 'Харитонова', 'Будилова', 'Лесникова', 'Ступина'];
   const notes = ['', '', '', 'подмена', 'вторая смена', ''];
 
   for (let d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
@@ -2269,12 +2700,18 @@ function demoState() {
     for (let i = 0; i < klt; i += 1) {
       const ts = new Date(d);
       ts.setHours(10 + Math.floor(Math.random() * 6), Math.floor(Math.random() * 60));
-      st.shots.push({ id: uid(), ts: ts.toISOString(), type: 'klt', price: 250 });
+      st.shots.push({
+        id: uid(), ts: ts.toISOString(), type: 'klt', price: 250,
+        patient: Math.random() < 0.15 ? '' : surnames[Math.floor(Math.random() * surnames.length)],
+      });
     }
     for (let i = 0; i < rvg; i += 1) {
       const ts = new Date(d);
       ts.setHours(9 + Math.floor(Math.random() * 7), Math.floor(Math.random() * 60));
-      st.shots.push({ id: uid(), ts: ts.toISOString(), type: 'rvg', price: 150 });
+      st.shots.push({
+        id: uid(), ts: ts.toISOString(), type: 'rvg', price: 150,
+        patient: Math.random() < 0.15 ? '' : surnames[Math.floor(Math.random() * surnames.length)],
+      });
     }
   }
 
@@ -2345,6 +2782,7 @@ const VIEWS = {
   shift: renderShift,
   shots: renderShots,
   templates: renderTemplates,
+  report: renderReport,
   settings: renderSettings,
 };
 
@@ -2357,7 +2795,7 @@ function syncHash() {
 }
 
 const hashView = location.hash.replace('#', '');
-if (NAV.some((n) => n.id === hashView)) ui.view = hashView;
+if (canView(hashView)) ui.view = hashView;
 
 let renderedDay = todayISO();
 
@@ -2393,7 +2831,7 @@ window.addEventListener('storage', (e) => {
 
 window.addEventListener('hashchange', () => {
   const next = location.hash.replace('#', '');
-  if (next !== ui.view && NAV.some((n) => n.id === next)) {
+  if (next !== ui.view && canView(next)) {
     ui.view = next;
     render(true);
     window.scrollTo(0, 0);
