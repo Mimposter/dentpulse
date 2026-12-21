@@ -102,7 +102,7 @@ function fmtDateTime(iso) {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-const money = (value) => `${nf.format(Math.round(Number(value) || 0))} ${state.settings.currency}`;
+const money = (value) => `${nf.format(Math.round(Number(value) || 0))}\u00A0${state.settings.currency}`;
 
 function compact(value) {
   const n = Math.round(Number(value) || 0);
@@ -224,17 +224,31 @@ function normalizeState(raw) {
 
   next.orders = (Array.isArray(raw.orders) ? raw.orders : [])
     .filter((o) => o && o.name)
-    .map((o) => ({
-      id: o.id || uid(),
-      name: String(o.name).slice(0, 80),
-      patient: String(o.patient || '').slice(0, 60),
-      date: /^\d{4}-\d{2}-\d{2}$/.test(o.date || '') ? o.date : todayISO(),
-      qty: Math.max(1, Number(o.qty) || 1),
-      price: Math.max(0, Number(o.price) || 0),
-      status: ['work', 'done', 'paid'].includes(o.status) ? o.status : 'work',
-      note: String(o.note || '').slice(0, 160),
-      createdAt: o.createdAt || new Date().toISOString(),
-    }));
+    .map((o) => {
+      const legacy = o.status;
+      const stage = o.stage === 'work' || o.stage === 'done'
+        ? o.stage
+        : (legacy === 'done' || legacy === 'paid' ? 'done' : 'work');
+      const paid = typeof o.paid === 'boolean' ? o.paid : legacy === 'paid';
+      const createdAt = o.createdAt || new Date().toISOString();
+      const paidAt = paid
+        ? (o.paidAt && !Number.isNaN(new Date(o.paidAt).getTime()) ? o.paidAt : createdAt)
+        : null;
+      return {
+        id: o.id || uid(),
+        name: String(o.name).slice(0, 80),
+        patient: String(o.patient || '').slice(0, 60),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(o.date || '') ? o.date : todayISO(),
+        qty: Math.max(1, Number(o.qty) || 1),
+        price: Math.max(0, Number(o.price) || 0),
+        stage,
+        paid,
+        paidAt,
+        selfMade: Boolean(o.selfMade),
+        note: String(o.note || '').slice(0, 160),
+        createdAt,
+      };
+    });
 
   if (raw.activeShift && raw.activeShift.start && !Number.isNaN(new Date(raw.activeShift.start).getTime())) {
     next.activeShift = {
@@ -333,7 +347,7 @@ function monthStats(ym) {
   const out = {
     hours: 0, shiftMoney: 0, days: new Set(), shiftCount: 0,
     klt: 0, rvg: 0, shotMoney: 0, ordersMoney: 0, ordersCount: 0,
-    workCount: 0, paidOrders: 0, assistantMoney: 0, totalMoney: 0,
+    workCount: 0, paidOrders: 0, unpaidCount: 0, assistantMoney: 0, totalMoney: 0,
   };
 
   for (const s of state.shifts) {
@@ -362,13 +376,13 @@ function monthStats(ym) {
 
   if (isTech()) {
     for (const o of state.orders) {
-      if (o.status === 'work' && ymOf(o.date) === ym) out.workCount += 1;
-      if (ymOf(o.date) !== ym) continue;
-      if (o.status === 'done' || o.status === 'paid') {
+      if (o.stage === 'work' && ymOf(o.date) === ym) out.workCount += 1;
+      if (o.stage === 'done' && ymOf(o.date) === ym) out.ordersCount += 1;
+      if (o.paid && o.paidAt && ymOf(localDateOf(o.paidAt)) === ym) {
         out.ordersMoney += o.qty * o.price;
-        out.ordersCount += 1;
-        if (o.status === 'paid') out.paidOrders += 1;
+        out.paidOrders += 1;
       }
+      if (o.stage === 'done' && !o.paid) out.unpaidCount += 1;
     }
   }
 
@@ -404,9 +418,8 @@ function dayStats(iso) {
 
   if (isTech()) {
     for (const o of state.orders) {
-      if (o.date !== iso) continue;
-      out.orders.push(o);
-      if (o.status === 'done' || o.status === 'paid') out.ordersMoney += o.qty * o.price;
+      if (o.date === iso) out.orders.push(o);
+      if (o.paid && o.paidAt && localDateOf(o.paidAt) === iso) out.ordersMoney += o.qty * o.price;
     }
   }
 
@@ -448,7 +461,12 @@ function last7() {
 
 function unpaidTotal() {
   if (!isTech()) return 0;
-  return state.orders.filter((o) => o.status === 'done').reduce((sum, o) => sum + o.qty * o.price, 0);
+  return state.orders.filter((o) => o.stage === 'done' && !o.paid).reduce((sum, o) => sum + o.qty * o.price, 0);
+}
+
+function unpaidCount() {
+  if (!isTech()) return 0;
+  return state.orders.filter((o) => o.stage === 'done' && !o.paid).length;
 }
 
 function shiftMonth(delta) {
@@ -663,7 +681,7 @@ function renderOverview() {
     ${tech ? statCard({
       label: 'Техническая работа',
       value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(st.currency)}</small>`,
-      sub: `${m.workCount} в работе · ${money(unpaidTotal())} не оплачено`,
+      sub: `${m.workCount} в работе · ждут оплаты ${money(unpaidTotal())}`,
       icon: 'printer',
       color: 'var(--warn)',
     }) : ''}
@@ -826,14 +844,18 @@ function buildActivity() {
 
   if (isTech()) {
     for (const o of state.orders) {
+      const amount = o.qty * o.price;
+      const paidTs = o.paid && o.paidAt ? new Date(o.paidAt).getTime() : 0;
       events.push({
-        ts: new Date(o.createdAt || `${o.date}T12:00:00`).getTime(),
+        ts: paidTs || new Date(o.createdAt || `${o.date}T12:00:00`).getTime(),
         type: 'order',
         icon: 'printer',
-        title: o.name,
-        meta: `${relativeDate(o.date)} · ${statusLabel(o.status)}`,
-        amount: o.qty * o.price,
-        pending: o.status === 'work',
+        title: o.paid ? `Оплата · ${o.name}` : o.name,
+        meta: o.paid
+          ? `${relativeDate(localDateOf(o.paidAt))} · оплачено${o.stage === 'work' ? ' · в работе' : ''}`
+          : `${relativeDate(o.date)} · ${o.stage === 'done' ? 'Напечатано · ждёт оплаты' : 'В работе'}`,
+        amount,
+        pending: !o.paid,
       });
     }
   }
@@ -1066,36 +1088,51 @@ function bdRow(name, count, amount, total, color) {
 
 /* ---------- экран: шаблоны ---------- */
 
-const STATUS = {
+const STAGES = {
   work: { label: 'В работе', cls: 'work' },
-  done: { label: 'Готово', cls: 'done' },
-  paid: { label: 'Оплачено', cls: 'paid' },
+  done: { label: 'Напечатано', cls: 'done' },
 };
 
-const statusLabel = (status) => (STATUS[status] || STATUS.work).label;
+const stageLabel = (stage) => (STAGES[stage] || STAGES.work).label;
+
+function orderPaidWhen(o) {
+  if (!o.paidAt) return 'Оплачено';
+  const d = new Date(o.paidAt);
+  return `Оплачено ${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} в ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
 
 function renderTemplates() {
   const m = monthStats(ui.month);
+  const rank = (o) => (o.stage === 'work' ? 0 : o.paid ? 2 : 1);
   const all = [...state.orders].sort((a, b) => {
-    const rank = { work: 0, done: 1, paid: 2 };
-    if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
     return (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || ''));
   });
   const filter = ui.filter;
-  const filtered = filter === 'all' ? all : all.filter((o) => o.status === filter);
+  const predicates = {
+    all: () => true,
+    work: (o) => o.stage === 'work',
+    done: (o) => o.stage === 'done',
+    unpaid: (o) => o.stage === 'done' && !o.paid,
+    paid: (o) => o.paid,
+  };
+  const filtered = all.filter(predicates[filter] || predicates.all);
   const counts = {
     all: all.length,
-    work: all.filter((o) => o.status === 'work').length,
-    done: all.filter((o) => o.status === 'done').length,
-    paid: all.filter((o) => o.status === 'paid').length,
+    work: all.filter(predicates.work).length,
+    done: all.filter(predicates.done).length,
+    unpaid: all.filter(predicates.unpaid).length,
+    paid: all.filter(predicates.paid).length,
   };
+  const selfOrders = state.orders.filter((o) => o.selfMade && ymOf(o.date) === ui.month);
+  const selfTotal = selfOrders.reduce((sum, o) => sum + o.qty * o.price, 0);
 
   return `
   <header class="page-head">
     <div>
       <p class="eyebrow">Зуботехническая работа</p>
       <h1>Шаблоны</h1>
-      <p class="page-sub">Печать шаблонов: заказы, статусы и оплата</p>
+      <p class="page-sub">Печать, моделирование и оплата — статусы заказов</p>
     </div>
     <div class="page-actions">
       <button class="btn btn-primary btn-sm" data-act="open-order"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Новый заказ</button>
@@ -1104,17 +1141,23 @@ function renderTemplates() {
 
   <div class="stats-grid">
     ${statCard({ label: 'В работе', value: `${counts.work} <small>${ordersWord(counts.work)}</small>`, sub: 'ещё нужно напечатать', icon: 'printer', color: 'var(--warn)' })}
-    ${statCard({ label: 'Готово', value: `${counts.done} <small>${ordersWord(counts.done)}</small>`, sub: 'ожидает оплаты', icon: 'check', color: 'var(--sky)' })}
-    ${statCard({ label: 'Не оплачено', value: `${nf.format(Math.round(unpaidTotal()))} <small>${esc(state.settings.currency)}</small>`, sub: 'по готовым заказам', icon: 'wallet', color: 'var(--bad)' })}
-    ${statCard({ label: 'Доход за месяц', value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(state.settings.currency)}</small>`, sub: `${m.ordersCount} выполнено · ${m.paidOrders} оплачено`, icon: 'trend', color: 'var(--good)' })}
+    ${statCard({ label: 'Напечатано', value: `${counts.done} <small>${ordersWord(counts.done)}</small>`, sub: `ждут оплаты ${money(unpaidTotal())}`, icon: 'check', color: 'var(--sky)' })}
+    ${statCard({ label: 'Оплачено за месяц', value: `${m.paidOrders} <small>${ordersWord(m.paidOrders)}</small>`, sub: 'по дате оплаты', icon: 'wallet', color: 'var(--good)' })}
+    ${statCard({ label: 'Получено за месяц', value: `${nf.format(Math.round(m.ordersMoney))} <small>${esc(state.settings.currency)}</small>`, sub: `${m.paidOrders} ${ordersWord(m.paidOrders)} оплачено`, icon: 'trend', color: 'var(--good)' })}
   </div>
 
   <div class="filters">
     ${filterBtn('all', 'Все', counts.all)}
     ${filterBtn('work', 'В работе', counts.work)}
-    ${filterBtn('done', 'Готово', counts.done)}
+    ${filterBtn('done', 'Напечатано', counts.done)}
+    ${filterBtn('unpaid', 'Ждут оплаты', counts.unpaid)}
     ${filterBtn('paid', 'Оплачено', counts.paid)}
   </div>
+
+  ${selfOrders.length ? `<div class="self-summary">
+    <span><svg class="ic ic-16"><use href="#i-spark"></use></svg>Смоделировал и напечатал сам · ${monthTitle(ui.month)}</span>
+    <b>${selfOrders.length} ${ordersWord(selfOrders.length)} · ${money(selfTotal)}</b>
+  </div>` : ''}
 
   <div class="order-list">
     ${filtered.length ? filtered.map(orderCard).join('') : emptyState('printer', filter === 'all' ? 'Заказов пока нет' : 'Здесь пусто', filter === 'all' ? 'Добавьте первый заказ на печать — и он появится в списке.' : 'В этой категории пока нет заказов.')}
@@ -1126,18 +1169,35 @@ function filterBtn(id, label, count) {
 }
 
 function orderCard(o) {
-  const st = STATUS[o.status] || STATUS.work;
   const total = o.qty * o.price;
-  return `<article class="order-card s-${st.cls}">
-    <span class="order-ico"><svg class="ic"><use href="#i-printer"></use></svg></span>
-    <div class="order-body">
-      <div class="order-name">${esc(o.name)} <span class="pill pill-${st.cls}">${st.label}</span></div>
-      <div class="order-meta">${o.patient ? `${esc(o.patient)} · ` : ''}${dateLabel(o.date)} · ${o.qty} × ${money(o.price)}</div>
+  return `<article class="order-card s-${STAGES[o.stage] ? o.stage : 'work'} ${o.paid ? 's-paid' : ''}" data-order="${o.id}">
+    <div class="order-top">
+      <span class="order-ico"><svg class="ic"><use href="#i-printer"></use></svg></span>
+      <div class="order-body">
+        <div class="order-name">${esc(o.name)}${o.paid ? ' <span class="pill pill-paid">Оплачено</span>' : ''}</div>
+        <div class="order-meta">${o.patient ? `${esc(o.patient)} · ` : ''}${dateLabel(o.date)} · ${o.qty} × ${money(o.price)}</div>
+      </div>
+      <div class="order-sum">${money(total)}</div>
     </div>
-    <div class="order-sum">${money(total)}</div>
-    <div class="order-actions">
-      ${o.status === 'work' ? `<button class="btn btn-soft" data-act="order-status" data-id="${o.id}" data-status="done"><svg class="ic ic-14"><use href="#i-check"></use></svg>Готово</button>` : ''}
-      ${o.status === 'done' ? `<button class="btn btn-soft" data-act="order-status" data-id="${o.id}" data-status="paid"><svg class="ic ic-14"><use href="#i-wallet"></use></svg>Оплачено</button>` : ''}
+    ${o.selfMade ? `<div class="order-self"><svg class="ic ic-14"><use href="#i-spark"></use></svg>Смоделировал и напечатал сам</div>` : ''}
+    <div class="order-stage-row">
+      <span class="order-label">Этап работы</span>
+      <div class="order-stage-seg">
+        <button class="${o.stage === 'work' ? 'is-active' : ''}" data-act="order-stage" data-id="${o.id}" data-stage="work">В работе</button>
+        <button class="${o.stage === 'done' ? 'is-active' : ''}" data-act="order-stage" data-id="${o.id}" data-stage="done">Напечатано</button>
+      </div>
+    </div>
+    ${o.paid
+      ? `<div class="order-paid is-paid">
+          <span class="paid-tick"><svg class="ic"><use href="#i-check"></use></svg></span>
+          <div class="paid-info"><b>${orderPaidWhen(o)}</b><small>${money(total)} получено</small></div>
+          <button class="paid-undo" data-act="order-paid" data-id="${o.id}" data-paid="0">Отменить</button>
+        </div>`
+      : `<div class="order-paid">
+          <div class="paid-info"><b>Оплата не получена</b><small>Ждём ${money(total)}</small></div>
+          <button class="btn btn-primary btn-sm" data-act="order-paid" data-id="${o.id}" data-paid="1">Получил · ${money(total)}</button>
+        </div>`}
+    <div class="order-foot">
       <button class="icon-mini" data-act="edit-order" data-id="${o.id}" aria-label="Изменить заказ"><svg class="ic"><use href="#i-pencil"></use></svg></button>
       <button class="icon-mini danger" data-act="delete-order" data-id="${o.id}" aria-label="Удалить заказ"><svg class="ic"><use href="#i-trash"></use></svg></button>
     </div>
@@ -1442,7 +1502,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.1<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.2<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }
@@ -1675,15 +1735,24 @@ function openOrderModal(id = null, opts = {}) {
           <div class="field span-2"><label>Название работы</label><input name="name" value="${esc(o ? o.name : '')}" placeholder="Хирургический шаблон" maxlength="80" required></div>
           <div class="field span-2"><label>Пациент / заказ</label><input name="patient" value="${esc(o ? o.patient : '')}" placeholder="Необязательно" maxlength="60"></div>
           <div class="field"><label>Дата</label><input type="date" name="date" value="${presetDate}" required></div>
-          <div class="field"><label>Статус</label>
-            <select name="status">
-              <option value="work" ${o && o.status === 'work' ? 'selected' : ''}>В работе</option>
-              <option value="done" ${o && o.status === 'done' ? 'selected' : ''}>Готово</option>
-              <option value="paid" ${o && o.status === 'paid' ? 'selected' : ''}>Оплачено</option>
+          <div class="field"><label>Этап работы</label>
+            <select name="stage">
+              <option value="work" ${o && o.stage === 'done' ? '' : 'selected'}>В работе</option>
+              <option value="done" ${o && o.stage === 'done' ? 'selected' : ''}>Напечатано</option>
             </select>
           </div>
           <div class="field"><label>Количество</label><input name="qty" type="number" min="1" step="1" inputmode="numeric" value="${o ? o.qty : 1}"></div>
           <div class="field"><label>Цена за штуку</label><input name="price" type="number" min="0" step="50" inputmode="decimal" value="${o ? o.price : defaultPrice}"></div>
+          <div class="field"><label>Оплата</label>
+            <select name="paid">
+              <option value="0" ${o && o.paid ? '' : 'selected'}>Не получена</option>
+              <option value="1" ${o && o.paid ? 'selected' : ''}>Получена</option>
+            </select>
+          </div>
+          <label class="check-field">
+            <input type="checkbox" name="selfMade" value="1" ${o && o.selfMade ? 'checked' : ''}>
+            <span><b>Смоделировал и напечатал сам</b><small>Плашка на карточке</small></span>
+          </label>
           <div class="field span-2"><label>Заметка</label><input name="note" maxlength="160" value="${esc(o ? o.note : '')}" placeholder="Материал, срок, пожелания"></div>
         </div>
         <div class="modal-total"><span>Сумма заказа</span><b data-order-total>—</b></div>
@@ -1802,7 +1871,8 @@ function openDayModal(date) {
       ${st.orders.map((o) => `<div class="day-row">
         <svg class="ic ic-16" style="color:var(--warn)"><use href="#i-printer"></use></svg>
         <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.name)}</span>
-        <span class="pill pill-${STATUS[o.status].cls}" style="margin-left:auto">${statusLabel(o.status)}</span>
+        <span class="pill pill-${(STAGES[o.stage] || STAGES.work).cls}" style="margin-left:auto">${stageLabel(o.stage)}</span>
+        ${o.paid ? '<span class="pill pill-paid">Оплачено</span>' : (o.stage === 'done' ? '<span class="pill pill-wait">Ждёт оплаты</span>' : '')}
         <span class="muted">${money(o.qty * o.price)}</span>
       </div>`).join('')}` : ''}
 
@@ -1997,17 +2067,34 @@ async function deleteShot(id, day = null) {
   if (day) openDayModal(day); else toast('Снимок удалён');
 }
 
-async function setOrderStatus(id, status) {
+function setOrderStage(id, stage) {
   const o = state.orders.find((x) => x.id === id);
-  if (!o) return;
-  o.status = status;
+  if (!o || !['work', 'done'].includes(stage) || o.stage === stage) return;
+  o.stage = stage;
   save();
   render();
-  if (status === 'paid') {
+  toast(stage === 'done' ? 'Напечатано' : 'В работе');
+}
+
+function setOrderPaid(id, paid) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  if (paid) {
+    if (o.paid) return;
+    o.paid = true;
+    o.paidAt = new Date().toISOString();
+  } else {
+    if (!o.paid) return;
+    o.paid = false;
+    o.paidAt = null;
+  }
+  save();
+  render();
+  if (paid) {
     confetti();
     toast(`Оплачено · ${money(o.qty * o.price)}`);
   } else {
-    toast('Заказ готов к оплате');
+    toast('Оплата отменена');
   }
 }
 
@@ -2150,18 +2237,28 @@ document.addEventListener('submit', (e) => {
     const name = String(fd.get('name') || '').trim();
     const patient = String(fd.get('patient') || '').trim();
     const date = String(fd.get('date') || todayISO());
-    const status = String(fd.get('status') || 'work');
+    const stage = String(fd.get('stage') || 'work') === 'done' ? 'done' : 'work';
+    const paidWanted = String(fd.get('paid') || '0') === '1';
+    const selfMade = String(fd.get('selfMade') || '') === '1';
     const qty = Math.max(1, num(fd.get('qty'), 1));
     const price = Math.max(0, num(fd.get('price')));
     const note = String(fd.get('note') || '').slice(0, 160);
     const returnDay = String(fd.get('returnDay') || '');
     if (!name) { toast('Укажите название работы', 'err'); return; }
 
+    const nowIso = new Date().toISOString();
     if (id) {
       const o = state.orders.find((x) => x.id === id);
-      if (o) Object.assign(o, { name, patient, date, status, qty, price, note });
+      if (o) {
+        const paidAt = paidWanted ? (o.paid && o.paidAt ? o.paidAt : nowIso) : null;
+        Object.assign(o, { name, patient, date, stage, paid: paidWanted, paidAt, selfMade, qty, price, note });
+      }
     } else {
-      state.orders.push({ id: uid(), name, patient, date, status, qty, price, note, createdAt: new Date().toISOString() });
+      state.orders.push({
+        id: uid(), name, patient, date, stage,
+        paid: paidWanted, paidAt: paidWanted ? nowIso : null,
+        selfMade, qty, price, note, createdAt: nowIso,
+      });
     }
     save();
     closeModal();
@@ -2453,8 +2550,12 @@ document.addEventListener('click', (e) => {
       deleteOrder(el.dataset.id);
       break;
 
-    case 'order-status':
-      setOrderStatus(el.dataset.id, el.dataset.status);
+    case 'order-stage':
+      setOrderStage(el.dataset.id, el.dataset.stage);
+      break;
+
+    case 'order-paid':
+      setOrderPaid(el.dataset.id, el.dataset.paid === '1');
       break;
 
     case 'preset-pick': {
@@ -2741,7 +2842,9 @@ function demoState() {
     const dt = new Date(today);
     dt.setDate(dt.getDate() - Math.floor(Math.random() * 34) - 1);
     const preset = presetNames[Math.floor(Math.random() * presetNames.length)];
-    const status = i < 3 ? 'work' : i < 7 ? 'done' : 'paid';
+    const stage = i < 7 ? (i < 3 ? 'work' : 'done') : 'done';
+    const paid = i >= 7;
+    const createdAt = new Date(dt.getTime() + 10 * 3600000).toISOString();
     st.orders.push({
       id: uid(),
       name: preset[0],
@@ -2749,9 +2852,12 @@ function demoState() {
       date: isoDate(dt),
       qty: Math.random() < 0.2 ? 2 : 1,
       price: preset[1],
-      status,
+      stage,
+      paid,
+      paidAt: paid ? createdAt : null,
+      selfMade: Math.random() < 0.4,
       note: '',
-      createdAt: new Date(dt.getTime() + 10 * 3600000).toISOString(),
+      createdAt,
     });
   }
 
