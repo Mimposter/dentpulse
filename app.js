@@ -575,6 +575,10 @@ function tick() {
   const ms = activeElapsed();
   $$('[data-live-timer]').forEach((el) => { el.textContent = fmtHMS(ms); });
   const today = dayStats(todayISO());
+  const dailyGoal = Math.max(1, Math.round((state.settings.goalHours || 160) / 20));
+  $$('[data-live-today-hours]').forEach((el) => { el.textContent = fmtH(today.hours); });
+  $$('[data-live-today-bar]').forEach((el) => { el.style.width = `${Math.round(clamp(today.hours / dailyGoal) * 100)}%`; });
+  $$('[data-live-today-note]').forEach((el) => { el.innerHTML = todayGoalNote(today.hours, dailyGoal); });
   $$('[data-live-today-money]').forEach((el) => { el.textContent = money(today.earnings); });
   const shiftEarn = (ms / 3600000) * (Number(state.activeShift.rate) || state.settings.hourlyRate);
   $$('[data-live-shift-money]').forEach((el) => { el.textContent = money(shiftEarn); });
@@ -626,6 +630,12 @@ function heroSub() {
   return `Смена началась в <b>${fmtDateTime(a.start)}</b>. Таймер идёт, заработок считается сам.`;
 }
 
+function todayGoalNote(hours, goal) {
+  const left = Math.max(0, goal - hours);
+  if (left <= 0.02) return `цель ${goal} ч выполнена`;
+  return `из ${goal} ч · осталось <b>${fmtH(left)}</b>`;
+}
+
 function renderOverview() {
   const m = monthStats(ui.month);
   const t = dayStats(todayISO());
@@ -637,6 +647,7 @@ function renderOverview() {
   const goalMoney = st.goalMoney || 1;
   const streakN = streak();
   const tech = isTech();
+  const todayPct = Math.round(clamp(t.hours / dailyGoal) * 100);
 
   return `
   <section class="hero panel">
@@ -660,16 +671,22 @@ function renderOverview() {
           </div>`}
       </div>
     </div>
-    <div class="hero-side">
-      ${ring(t.hours / dailyGoal, fmtHShort(t.hours), `из ${dailyGoal} ч`)}
-      <div class="hero-money">
-        <div class="hero-money-value" data-live-today-money>${money(t.earnings)}</div>
-        <div class="hero-money-label">за сегодня</div>
-        <div class="chip-row">
-          ${streakN > 1 ? `<span class="chip"><svg class="ic ic-14"><use href="#i-flame"></use></svg><b>${streakN}</b> дн. подряд</span>` : ''}
-          <span class="chip">${t.klt + t.rvg ? `${t.klt + t.rvg} ${shotsWord(t.klt + t.rvg)}` : 'без снимков'}</span>
-        </div>
-      </div>
+  </section>
+
+  <section class="panel today-panel" aria-label="Сегодня">
+    <div class="today-head">
+      <span class="today-cap">Сегодня</span>
+      <span class="today-hours" data-live-today-hours>${fmtH(t.hours)}</span>
+    </div>
+    <div class="today-bar"><i data-live-today-bar style="width:${todayPct}%"></i></div>
+    <div class="today-foot">
+      <span data-live-today-note>${todayGoalNote(t.hours, dailyGoal)}</span>
+      <span class="today-money"><b data-live-today-money>${money(t.earnings)}</b></span>
+    </div>
+    <div class="today-chips">
+      ${streakN > 1 ? `<span class="chip"><svg class="ic ic-14"><use href="#i-flame"></use></svg><b>${streakN}</b> дн. подряд</span>` : ''}
+      <span class="chip">${t.klt + t.rvg ? `${t.klt + t.rvg} ${shotsWord(t.klt + t.rvg)}` : 'без снимков'}</span>
+      ${tech && t.orders.length ? `<span class="chip">${t.orders.length} ${ordersWord(t.orders.length)}</span>` : ''}
     </div>
   </section>
 
@@ -1526,7 +1543,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.3<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.4<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }

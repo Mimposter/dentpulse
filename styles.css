@@ -1895,4 +1895,69 @@ html[data-theme='light'] .report-text { background: rgba(255, 255, 255, 0.65); }
   .start-cta::after { display: none; }
 }
 
+/* ============================================================
+   Главная: отдельная карточка «Сегодня» вместо круга
+   ============================================================ */
+
+.today-panel { padding: 15px 16px; margin-bottom: 14px; }
+.today-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.today-cap {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.today-hours {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.today-bar {
+  height: 10px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  overflow: hidden;
+  margin-top: 12px;
+}
+.today-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 18px -4px var(--accent);
+  transition: width 0.5s ease;
+}
+.today-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.today-foot b { color: var(--ink); font-weight: 800; }
+.today-money {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.today-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+@media (min-width: 600px) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .hero-actions-start { max-width: 520px; }
+  .today-panel { padding: 18px 20px; }
+  .today-hours { font-size: 28px; }
+  .today-bar { height: 12px; }
+  .today-foot { font-size: 12px; }
+  .today-money { font-size: 16px; }
+}
+
 
