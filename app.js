@@ -46,6 +46,13 @@ const hm = (t) => {
   const [h, m] = String(t || '0:0').split(':').map(Number);
   return `${h || 0}:${pad2(m || 0)}`;
 };
+const normTime = (value, fallback = '09:00') => {
+  const match = String(value || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return fallback;
+  const h = Math.min(23, Number(match[1]));
+  const m = Math.min(59, Number(match[2]));
+  return `${pad2(h)}:${pad2(m)}`;
+};
 const hoursNum = (value) => {
   const h = Math.round((Number(value) || 0) * 10) / 10;
   return String(h).replace('.', ',');
@@ -160,6 +167,7 @@ function defaultSettings() {
     theme: 'dark',
     accent: 'mint',
     role: 'assistant',
+    usualStart: '09:00',
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
     onboarded: false,
   };
@@ -192,6 +200,7 @@ function normalizeState(raw) {
   next.settings.goalHours = Math.max(1, Number(next.settings.goalHours) || 160);
   next.settings.goalMoney = Math.max(0, Number(next.settings.goalMoney) || 0);
   next.settings.currency = String(next.settings.currency || '₽').slice(0, 4);
+  next.settings.usualStart = normTime(next.settings.usualStart, '09:00');
   if (!Array.isArray(next.settings.presets) || !next.settings.presets.length) {
     next.settings.presets = DEFAULT_PRESETS.map((p) => ({ ...p }));
   } else {
@@ -560,6 +569,8 @@ function render(animate = false) {
 }
 
 function tick() {
+  const nowTime = fmtDateTime(new Date().toISOString());
+  $$('[data-now-time]').forEach((el) => { el.textContent = nowTime; });
   if (!state.activeShift) return;
   const ms = activeElapsed();
   $$('[data-live-timer]').forEach((el) => { el.textContent = fmtHMS(ms); });
@@ -633,12 +644,20 @@ function renderOverview() {
       <p class="eyebrow"><span class="dot-live ${!a ? 'is-idle' : paused ? 'is-paused' : ''}"></span>${a ? (paused ? 'Перерыв' : 'Смена идёт') : 'Смена не начата'} · ${dateLabel(todayISO())}</p>
       <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} <span class="wave">👋</span></h1>
       <p class="hero-sub">${heroSub()}</p>
-      <div class="hero-actions">
+      <div class="hero-actions ${a ? '' : 'hero-actions-start'}">
         ${a ? `
           <button class="btn btn-primary" data-act="finish-shift"><svg class="ic ic-16"><use href="#i-stop"></use></svg>Завершить смену</button>
           <button class="btn btn-ghost" data-act="${paused ? 'resume-shift' : 'pause-shift'}"><svg class="ic ic-16"><use href="#i-${paused ? 'play' : 'pause'}"></use></svg>${paused ? 'Продолжить' : 'Перерыв'}</button>`
-        : `<button class="btn btn-primary" data-act="start-shift"><svg class="ic ic-16"><use href="#i-play"></use></svg>Начать смену</button>
-           <button class="btn btn-ghost" data-act="quick-add"><svg class="ic ic-16"><use href="#i-plus"></use></svg>Записать</button>`}
+        : `<div class="start-cta-wrap">
+            <button class="start-cta" data-act="start-shift"><span class="start-cta-icon"><svg class="ic ic-18"><use href="#i-play"></use></svg></span><span>Начать смену</span></button>
+            <div class="start-cta-sub">Сейчас · <b data-now-time>${fmtDateTime(new Date().toISOString())}</b> · нажмите, и таймер пойдёт</div>
+            <div class="start-options" role="group" aria-label="Время начала смены">
+              <button class="start-option is-active" data-act="start-now">Сейчас</button>
+              <button class="start-option" data-act="start-usual">С ${esc(st.usualStart || '09:00')}</button>
+              <button class="start-option" data-act="open-start-time">Другое время</button>
+            </div>
+            <div class="start-extra"><button class="start-link" data-act="quick-add"><svg class="ic ic-14"><use href="#i-plus"></use></svg>${isTech() ? 'Записать снимок или заказ' : 'Записать снимок'}</button></div>
+          </div>`}
       </div>
     </div>
     <div class="hero-side">
@@ -1448,6 +1467,11 @@ function renderSettings() {
           <label for="setGoalMoney">Цель дохода в месяц</label>
           <div class="unit"><input id="setGoalMoney" name="goalMoney" type="number" min="0" step="1000" inputmode="numeric" value="${st.goalMoney}"><span>${esc(st.currency)}</span></div>
         </div>
+        <div class="field">
+          <label for="setUsualStart">Обычное начало смены</label>
+          <input id="setUsualStart" name="usualStart" type="time" value="${st.usualStart || '09:00'}">
+          <p class="hint">Для кнопки «С ${esc(st.usualStart || '09:00')}» на главном экране</p>
+        </div>
       </div>
       <button class="btn btn-primary btn-block" style="margin-top:14px">Сохранить настройки</button>
     </form>
@@ -1502,7 +1526,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.2<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.3<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }
@@ -1953,6 +1977,54 @@ function openOnboarding() {
 
 /* ---------- действия ---------- */
 
+function startShiftAt(when) {
+  if (state.activeShift) return;
+  if (!(when instanceof Date) || Number.isNaN(when.getTime())) return;
+  if (when.getTime() > Date.now()) {
+    toast('Это время ещё не наступило', 'err');
+    return;
+  }
+  state.activeShift = { start: when.toISOString(), rate: state.settings.hourlyRate, breaks: [] };
+  save();
+  render(true);
+  if (navigator.vibrate) navigator.vibrate(10);
+  const started = fmtDateTime(when.toISOString());
+  const backdated = Date.now() - when.getTime() > 60000;
+  toast(`Смена началась${backdated ? ` с ${started}` : ''} — хорошего дня!`);
+}
+
+function startWithUsual() {
+  const [h, m] = String(state.settings.usualStart || '09:00').split(':').map(Number);
+  const when = new Date();
+  when.setHours(h || 9, m || 0, 0, 0);
+  if (when.getTime() > Date.now()) {
+    // Обычное время ещё не наступило — начинаем с текущего момента.
+    startShiftAt(new Date());
+    return;
+  }
+  startShiftAt(when);
+}
+
+function openStartTimeModal() {
+  const fallback = state.settings.usualStart || `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}`;
+  openModal(`
+    <div class="modal-head">
+      <div><h3 class="modal-title">Начать смену с другого времени</h3><p class="modal-sub">Сегодня, ${dateLabel(todayISO())}</p></div>
+      <button class="modal-x" data-act="modal-close" aria-label="Закрыть"><svg class="ic"><use href="#i-close"></use></svg></button>
+    </div>
+    <form data-form="start-time">
+      <div class="modal-body">
+        <div class="field"><label>Время начала</label><input type="time" name="time" value="${fallback}" required></div>
+        <p class="hint">Если вы пришли раньше и забыли нажать — укажите фактическое время. Часы и заработок посчитаются с него.</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-act="modal-close">Отмена</button>
+        <button type="submit" class="btn btn-primary">Начать смену</button>
+      </div>
+    </form>`,
+  { title: 'Время начала' });
+}
+
 function addShot(type, date = null, patient = null) {
   const price = type === 'klt' ? state.settings.priceKlt : state.settings.priceRvg;
   const name = String(patient != null ? patient : ui.patient || '').trim().slice(0, 60);
@@ -2181,6 +2253,19 @@ document.addEventListener('submit', (e) => {
   e.preventDefault();
   const kind = form.dataset.form;
 
+  if (kind === 'start-time') {
+    const fd = new FormData(form);
+    const time = normTime(fd.get('time'), '');
+    if (!time) { toast('Укажите время начала', 'err'); return; }
+    const [h, m] = time.split(':').map(Number);
+    const when = new Date();
+    when.setHours(h, m, 0, 0);
+    if (when.getTime() > Date.now()) { toast('Это время ещё не наступило', 'err'); return; }
+    closeModal();
+    startShiftAt(when);
+    return;
+  }
+
   if (kind === 'shift') {
     const fd = new FormData(form);
     const id = String(fd.get('id') || '');
@@ -2307,6 +2392,7 @@ document.addEventListener('submit', (e) => {
     st.priceRvg = Math.max(0, num(fd.get('priceRvg')));
     st.goalHours = Math.max(1, num(fd.get('goalHours'), 160));
     st.goalMoney = Math.max(0, num(fd.get('goalMoney')));
+    st.usualStart = normTime(fd.get('usualStart'), st.usualStart || '09:00');
     st.role = String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant';
     save();
     if (!canView(ui.view)) ui.view = 'overview';
@@ -2447,11 +2533,19 @@ document.addEventListener('click', (e) => {
       break;
 
     case 'start-shift':
-      if (state.activeShift) return;
-      state.activeShift = { start: new Date().toISOString(), rate: state.settings.hourlyRate, breaks: [] };
-      save();
-      render(true);
-      toast('Смена началась — хорошего дня!');
+      startShiftAt(new Date());
+      break;
+
+    case 'start-now':
+      startShiftAt(new Date());
+      break;
+
+    case 'start-usual':
+      startWithUsual();
+      break;
+
+    case 'open-start-time':
+      openStartTimeModal();
       break;
 
     case 'pause-shift':
@@ -2581,11 +2675,13 @@ document.addEventListener('click', (e) => {
 
     case 'quick-start':
       closeModal();
-      state.activeShift = { start: new Date().toISOString(), rate: state.settings.hourlyRate, breaks: [] };
-      save();
-      ui.view = 'shift';
-      render(true);
-      toast('Смена началась');
+      startShiftAt(new Date());
+      if (state.activeShift) {
+        ui.view = 'shift';
+        render(true);
+        syncHash();
+        window.scrollTo(0, 0);
+      }
       break;
 
     case 'open-day':
