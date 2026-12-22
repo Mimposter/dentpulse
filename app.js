@@ -166,6 +166,7 @@ function defaultSettings() {
     goalMoney: 60000,
     theme: 'dark',
     accent: 'mint',
+    winterMode: 'auto',
     role: 'assistant',
     usualStart: '09:00',
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
@@ -201,6 +202,7 @@ function normalizeState(raw) {
   next.settings.goalMoney = Math.max(0, Number(next.settings.goalMoney) || 0);
   next.settings.currency = String(next.settings.currency || '₽').slice(0, 4);
   next.settings.usualStart = normTime(next.settings.usualStart, '09:00');
+  if (!['auto', 'on', 'off'].includes(next.settings.winterMode)) next.settings.winterMode = 'auto';
   if (!Array.isArray(next.settings.presets) || !next.settings.presets.length) {
     next.settings.presets = DEFAULT_PRESETS.map((p) => ({ ...p }));
   } else {
@@ -400,6 +402,104 @@ function monthStats(ym) {
   return out;
 }
 
+function yearStats(year) {
+  const out = {
+    year,
+    hours: 0, shiftMoney: 0, shotMoney: 0, ordersMoney: 0, totalMoney: 0,
+    shiftCount: 0, klt: 0, rvg: 0, shotCount: 0,
+    orderCount: 0, selfMadeCount: 0, days: new Set(),
+    months: Array.from({ length: 12 }, () => ({ hours: 0, money: 0 })),
+    longestShift: null, longestStreak: 0,
+    bestDay: null, bestMonth: null, favoriteTemplate: null,
+  };
+  const dates = new Set();
+
+  for (const s of state.shifts) {
+    if (!String(s.date || '').startsWith(`${year}-`)) continue;
+    const h = shiftHours(s);
+    const rate = shiftRate(s);
+    out.hours += h;
+    out.shiftMoney += h * rate;
+    out.shiftCount += 1;
+    out.days.add(s.date);
+    dates.add(s.date);
+    const mi = Number(s.date.slice(5, 7)) - 1;
+    out.months[mi].hours += h;
+    out.months[mi].money += h * rate;
+    if (!out.longestShift || h > out.longestShift.hours) out.longestShift = { hours: h, date: s.date };
+  }
+
+  if (state.activeShift) {
+    const started = new Date(state.activeShift.start);
+    if (started.getFullYear() === year) {
+      const h = activeElapsed() / 3600000;
+      const rate = Number(state.activeShift.rate) || state.settings.hourlyRate;
+      out.hours += h;
+      out.shiftMoney += h * rate;
+      out.shiftCount += 1;
+      out.days.add(todayISO());
+      dates.add(todayISO());
+      const mi = started.getMonth();
+      out.months[mi].hours += h;
+      out.months[mi].money += h * rate;
+    }
+  }
+
+  for (const s of state.shots) {
+    const d = new Date(s.ts);
+    if (Number.isNaN(d.getTime()) || d.getFullYear() !== year) continue;
+    if (s.type === 'klt') out.klt += 1; else out.rvg += 1;
+    const price = Number(s.price) || 0;
+    out.shotMoney += price;
+    out.months[d.getMonth()].money += price;
+  }
+  out.shotCount = out.klt + out.rvg;
+
+  if (isTech()) {
+    const counts = new Map();
+    for (const o of state.orders) {
+      if (!String(o.date || '').startsWith(`${year}-`)) continue;
+      out.orderCount += 1;
+      if (o.selfMade) out.selfMadeCount += 1;
+      counts.set(o.name, (counts.get(o.name) || 0) + 1);
+      if (o.paid && o.paidAt && localDateOf(o.paidAt).startsWith(`${year}-`)) {
+        const amount = (Number(o.qty) || 1) * (Number(o.price) || 0);
+        out.ordersMoney += amount;
+        const mi = Number(localDateOf(o.paidAt).slice(5, 7)) - 1;
+        out.months[mi].money += amount;
+      }
+    }
+    for (const [name, count] of counts) {
+      if (!out.favoriteTemplate || count > out.favoriteTemplate.count) out.favoriteTemplate = { name, count };
+    }
+  }
+
+  out.totalMoney = out.shiftMoney + out.shotMoney + out.ordersMoney;
+
+  let bestMonthIndex = -1;
+  for (let i = 0; i < 12; i += 1) {
+    if (out.months[i].hours > 0 && (bestMonthIndex < 0 || out.months[i].hours > out.months[bestMonthIndex].hours)) bestMonthIndex = i;
+  }
+  if (bestMonthIndex >= 0) out.bestMonth = { index: bestMonthIndex, label: MONTHS[bestMonthIndex], ...out.months[bestMonthIndex] };
+
+  let currentStreak = 0;
+  let previous = null;
+  for (const iso of [...dates].sort()) {
+    const day = parseDay(iso).getTime();
+    currentStreak = previous !== null && day - previous === 86400000 ? currentStreak + 1 : 1;
+    if (currentStreak > out.longestStreak) out.longestStreak = currentStreak;
+    previous = day;
+  }
+
+  for (let d = new Date(year, 0, 1); d.getFullYear() === year; d.setDate(d.getDate() + 1)) {
+    const iso = isoDate(d);
+    const ds = dayStats(iso);
+    if (ds.earnings > 0 && (!out.bestDay || ds.earnings > out.bestDay.earnings)) out.bestDay = { iso, earnings: ds.earnings };
+  }
+
+  return out;
+}
+
 function dayStats(iso) {
   const out = { hours: 0, shiftMoney: 0, shotMoney: 0, ordersMoney: 0, earnings: 0, klt: 0, rvg: 0, shifts: [], shots: [], orders: [] };
 
@@ -501,17 +601,19 @@ function navItems() {
 }
 
 function canView(id) {
-  return id === 'settings' || navItems().some((n) => n.id === id);
+  return id === 'settings' || id === 'year' || navItems().some((n) => n.id === id);
 }
 
 const view = $('#view');
 
 function applyTheme() {
   const st = state.settings;
+  const winter = winterActive();
   document.documentElement.dataset.theme = st.theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.accent = st.accent || 'mint';
+  document.documentElement.dataset.winter = winter ? '1' : '0';
   const meta = $('#metaTheme');
-  if (meta) meta.setAttribute('content', st.theme === 'light' ? '#eef2f9' : '#060910');
+  if (meta) meta.setAttribute('content', st.theme === 'light' ? '#eef2f9' : (winter ? '#07101e' : '#060910'));
 }
 
 function navMarkup(kind) {
@@ -600,8 +702,9 @@ function ring(pct, value, label) {
   </div>`;
 }
 
-function statCard({ label, value, sub = '', icon = 'spark', color = 'var(--accent)', bar = null, note = '' }) {
+function statCard({ label, value, sub = '', icon = 'spark', color = 'var(--accent)', bar = null, note = '', snow = false }) {
   return `<article class="panel stat" style="--stat-color:${color}">
+    ${snow ? snowcapMarkup('small') : ''}
     <div class="stat-top">
       <div class="stat-label">${label}</div>
       <div class="stat-ico"><svg class="ic"><use href="#i-${icon}"></use></svg></div>
@@ -636,6 +739,40 @@ function todayGoalNote(hours, goal) {
   return `из ${goal} ч · осталось <b>${fmtH(left)}</b>`;
 }
 
+function winterActive() {
+  const mode = state.settings.winterMode || 'auto';
+  if (mode === 'off') return false;
+  if (mode === 'on') return true;
+  const now = new Date();
+  return now.getMonth() === 11 || (now.getMonth() === 0 && now.getDate() <= 15);
+}
+
+function winterCountdown() {
+  const now = new Date();
+  if (now.getMonth() === 0) return '<span class="winter-count"><i>❄</i> С Новым годом!</span>';
+  if (now.getMonth() !== 11) return '';
+  const days = Math.max(0, Math.ceil((new Date(now.getFullYear() + 1, 0, 1) - now) / 86400000));
+  return `<span class="winter-count"><i>❄</i> До Нового года ${days} ${daysWord(days)}</span>`;
+}
+
+function snowcapMarkup(kind = 'small') {
+  return `<svg class="snowcap ${kind === 'hero' ? 'snowcap-hero' : 'snowcap-small'}" viewBox="0 0 320 22" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#snowdrift"></use></svg>`;
+}
+
+function santaToothSvg() {
+  return `<svg viewBox="0 0 64 70" aria-hidden="true">
+    <path d="M21 27c-4 6-4 16-2 24 2 9 4 15 8 15 4 0 4-12 8-12s4 12 8 12c4 0 6-6 8-15 2-8 2-18-2-24-5-5-23-5-28 0z" fill="#f5fbff"/>
+    <path d="M21 27c-4 6-4 16-2 24 2 9 4 15 8 15" fill="none" stroke="#d6eafc" stroke-width="1.5" stroke-linecap="round"/>
+    <path d="M19 24C20 10 36 5 45 10c6 3 8 9 6 17z" fill="#ee5366"/>
+    <path d="M43 12c5 1 8 5 8 11" fill="none" stroke="#c9364d" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+    <path d="M17 24c11-5 24-5 35 1l-1 7c-11-5-22-5-33-1z" fill="#fff" stroke="#dcecfc" stroke-width="1.2"/>
+    <circle cx="50" cy="10" r="6" fill="#fff" stroke="#dcecfc" stroke-width="1.2"/>
+    <circle cx="28" cy="40" r="1.9" fill="#1b2a44"/><circle cx="39" cy="40" r="1.9" fill="#1b2a44"/>
+    <path d="M29.5 46.5Q33.5 50 37.5 46.5" fill="none" stroke="#1b2a44" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="25.5" cy="43" r="2" fill="#ffb6c6" opacity=".55"/><circle cx="41.5" cy="43" r="2" fill="#ffb6c6" opacity=".55"/>
+  </svg>`;
+}
+
 function renderOverview() {
   const m = monthStats(ui.month);
   const t = dayStats(todayISO());
@@ -648,12 +785,17 @@ function renderOverview() {
   const streakN = streak();
   const tech = isTech();
   const todayPct = Math.round(clamp(t.hours / dailyGoal) * 100);
+  const winter = winterActive();
+  const yearNow = new Date().getFullYear();
+  const eyebrow = `<p class="eyebrow"><span class="dot-live ${!a ? 'is-idle' : paused ? 'is-paused' : ''}"></span>${a ? (paused ? 'Перерыв' : 'Смена идёт') : 'Смена не начата'} · ${dateLabel(todayISO())}</p>`;
+  const titleTail = winter ? `<span class="tooth-mascot">${santaToothSvg()}</span>` : '<span class="wave">👋</span>';
 
   return `
+  ${winter ? `<div class="snow-tile snow-tile-hero">${snowcapMarkup('hero')}` : ''}
   <section class="hero panel">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="dot-live ${!a ? 'is-idle' : paused ? 'is-paused' : ''}"></span>${a ? (paused ? 'Перерыв' : 'Смена идёт') : 'Смена не начата'} · ${dateLabel(todayISO())}</p>
-      <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} <span class="wave">👋</span></h1>
+      ${winter ? `<div class="winter-meta">${eyebrow}${winterCountdown()}</div>` : eyebrow}
+      <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} ${titleTail}</h1>
       <p class="hero-sub">${heroSub()}</p>
       <div class="hero-actions ${a ? '' : 'hero-actions-start'}">
         ${a ? `
@@ -672,8 +814,10 @@ function renderOverview() {
       </div>
     </div>
   </section>
+  ${winter ? '</div>' : ''}
 
   <section class="panel today-panel" aria-label="Сегодня">
+    ${winter ? snowcapMarkup('small') : ''}
     <div class="today-head">
       <span class="today-cap">Сегодня</span>
       <span class="today-hours" data-live-today-hours>${fmtH(t.hours)}</span>
@@ -690,6 +834,14 @@ function renderOverview() {
     </div>
   </section>
 
+  ${winter ? `<div class="snow-tile snow-tile-teaser">${snowcapMarkup('small')}` : ''}
+  <button type="button" class="panel year-teaser" data-act="open-year">
+    <span class="year-ico">🎁</span>
+    <span><span class="yt-title">Итоги ${yearNow} уже готовы</span><span class="yt-sub">Твой год в цифрах · открытка</span></span>
+    <span class="yt-arrow"><svg class="ic"><use href="#i-arrow-right"></use></svg></span>
+  </button>
+  ${winter ? '</div>' : ''}
+
   <div class="stats-grid ${tech ? '' : 'columns-3'}">
     ${statCard({
       label: 'Часы за месяц',
@@ -698,6 +850,7 @@ function renderOverview() {
       icon: 'clock',
       color: 'var(--accent)',
       bar: m.hours / (st.goalHours || 1),
+      snow: winter,
     })}
     ${statCard({
       label: 'Доход за месяц',
@@ -706,6 +859,7 @@ function renderOverview() {
       icon: 'wallet',
       color: 'var(--accent-2)',
       bar: m.totalMoney / goalMoney,
+      snow: winter,
     })}
     ${statCard({
       label: 'Снимки',
@@ -713,6 +867,7 @@ function renderOverview() {
       sub: `КЛКТ <b>${m.klt}</b> · РВГ <b>${m.rvg}</b> · ${money(m.shotMoney)}`,
       icon: 'scan',
       color: 'var(--sky)',
+      snow: winter,
     })}
     ${tech ? statCard({
       label: 'Техническая работа',
@@ -720,6 +875,7 @@ function renderOverview() {
       sub: `${m.workCount} в работе · ждут оплаты ${money(unpaidTotal())}`,
       icon: 'printer',
       color: 'var(--warn)',
+      snow: winter,
     }) : ''}
   </div>
 
@@ -1430,6 +1586,347 @@ async function shareReport() {
   }
 }
 
+/* ---------- экран: итоги года ---------- */
+
+function renderYear() {
+  const year = new Date().getFullYear();
+  const y = yearStats(year);
+  const name = (state.settings.userName || '').trim();
+  const tech = isTech();
+  const avg = y.shiftCount ? y.hours / y.shiftCount : 0;
+  const range = year === new Date().getFullYear() ? `01.01 — ${dmy(todayISO())}` : `01.01 — 31.12.${year}`;
+  const hoursBig = nf.format(Math.round(y.hours));
+  const incomeBig = nf.format(Math.round(y.totalMoney));
+
+  const detailTiles = `
+    <article class="y-stat">
+      ${snowcapMarkup('small')}
+      <div class="y-stat-top"><span class="y-stat-label">Смены</span><span class="y-stat-ico"><svg class="ic"><use href="#i-calendar"></use></svg></span></div>
+      <div class="y-stat-value">${y.shiftCount}</div>
+      <div class="y-stat-sub">${y.shiftCount ? `в среднем ${fmtH(avg)} за смену` : 'пока нет смен'}</div>
+    </article>
+    <article class="y-stat">
+      ${snowcapMarkup('small')}
+      <div class="y-stat-top"><span class="y-stat-label">Снимки</span><span class="y-stat-ico"><svg class="ic"><use href="#i-scan"></use></svg></span></div>
+      <div class="y-stat-value">${y.shotCount}</div>
+      <div class="y-stat-sub">КЛКТ ${y.klt} · РВГ ${y.rvg}</div>
+    </article>
+    ${tech ? `<article class="y-stat">
+      ${snowcapMarkup('small')}
+      <div class="y-stat-top"><span class="y-stat-label">Шаблоны</span><span class="y-stat-ico"><svg class="ic"><use href="#i-printer"></use></svg></span></div>
+      <div class="y-stat-value">${y.orderCount}</div>
+      <div class="y-stat-sub">${y.orderCount ? `из них ${y.selfMadeCount} — смоделировано и напечатано самостоятельно` : 'заказов пока нет'}</div>
+    </article>` : `<article class="y-stat">
+      ${snowcapMarkup('small')}
+      <div class="y-stat-top"><span class="y-stat-label">Дней с записями</span><span class="y-stat-ico"><svg class="ic"><use href="#i-calendar"></use></svg></span></div>
+      <div class="y-stat-value">${y.days.size}</div>
+      <div class="y-stat-sub">дней, когда были смены или снимки</div>
+    </article>`}
+    <article class="y-stat">
+      ${snowcapMarkup('small')}
+      <div class="y-stat-top"><span class="y-stat-label">Серия</span><span class="y-stat-ico"><svg class="ic"><use href="#i-flame"></use></svg></span></div>
+      <div class="y-stat-value">${y.longestStreak} <small>${daysWord(y.longestStreak)}</small></div>
+      <div class="y-stat-sub">самая длинная серия смен подряд</div>
+    </article>`;
+
+  const longest = y.longestShift
+    ? `<div class="rec-main"><div class="rec-title">Самая длинная смена</div><div class="rec-value">${dateLabel(y.longestShift.date)}</div></div><div class="rec-big">${fmtH(y.longestShift.hours)}</div>`
+    : `<div class="rec-main"><div class="rec-title">Самая длинная смена</div><div class="rec-value">Пока нет данных</div></div><div class="rec-big">—</div>`;
+  const bestDay = y.bestDay
+    ? `<div class="rec-main"><div class="rec-title">Лучший день</div><div class="rec-value">${dateLabel(y.bestDay.iso)} <span>· ${weekday(y.bestDay.iso)}</span></div></div><div class="rec-big">${money(y.bestDay.earnings)}</div>`
+    : `<div class="rec-main"><div class="rec-title">Лучший день</div><div class="rec-value">Пока нет данных</div></div><div class="rec-big">—</div>`;
+  const bestMonth = y.bestMonth
+    ? `<div class="rec-main"><div class="rec-title">Лучший месяц</div><div class="rec-value">${y.bestMonth.label}</div></div><div class="rec-big">${fmtH(y.bestMonth.hours)}</div>`
+    : `<div class="rec-main"><div class="rec-title">Лучший месяц</div><div class="rec-value">Пока нет данных</div></div><div class="rec-big">—</div>`;
+  const fourthRecord = tech
+    ? (y.favoriteTemplate
+      ? `<span class="rec-ico">✚</span>${`<div class="rec-main"><div class="rec-title">Любимый шаблон</div><div class="rec-value">${esc(y.favoriteTemplate.name)}</div></div><div class="rec-big">${y.favoriteTemplate.count}</div>`}`
+      : `<span class="rec-ico">✚</span><div class="rec-main"><div class="rec-title">Любимый шаблон</div><div class="rec-value">Пока нет данных</div></div><div class="rec-big">—</div>`)
+    : `<span class="rec-ico">✚</span><div class="rec-main"><div class="rec-title">Дней с записями</div><div class="rec-value">${y.days.size} ${daysWord(y.days.size)}</div></div><div class="rec-big">${y.days.size}</div>`;
+
+  return `<div class="year-view">
+    <div class="year-top">
+      <button class="year-back" data-act="year-back"><svg class="ic"><use href="#i-chevron-left"></use></svg>Назад</button>
+      <button class="year-share" data-act="share-year" aria-label="Поделиться открыткой"><svg class="ic"><use href="#i-share"></use></svg></button>
+    </div>
+
+    <p class="eyebrow">Итоги года · ДентПульс</p>
+    <h1>Мой ${year}</h1>
+    <p class="year-sub">${name ? `${esc(name)}, год получился насыщенным ✨` : 'Год получился насыщенным ✨'}</p>
+
+    <div class="snow-tile snow-tile-hero">
+      ${snowcapMarkup('hero')}
+      <section class="hero-card">
+        <div class="hero-cap"><span>Мой год в цифрах</span><span>${range}</span></div>
+        <div class="hero-year">
+          <b>${year}</b>
+          <span class="tooth-mascot year-mascot">${santaToothSvg()}</span>
+        </div>
+        <div class="hero-sub">Спасибо, что этот год был с тобой ❄</div>
+        <div class="hero-numbers">
+          <div><div class="hn-label">Отработано</div><div class="hn-value">${hoursBig} <small>ч</small></div></div>
+          <div><div class="hn-label">Доход</div><div class="hn-value">${incomeBig} <small>${esc(state.settings.currency)}</small></div></div>
+        </div>
+        <div class="hero-foot"><span>${y.shiftCount} ${shiftsWord(y.shiftCount)}</span><span>${y.shotCount} ${shotsWord(y.shotCount)}</span>${tech ? `<span>${y.orderCount} ${ordersWord(y.orderCount)}</span>` : ''}</div>
+      </section>
+    </div>
+
+    <div class="sec-label">Год в деталях</div>
+    <div class="y-stats">${detailTiles}</div>
+
+    <div class="sec-label">Личные рекорды</div>
+    <section class="records">
+      ${snowcapMarkup('small')}
+      <div class="record"><span class="rec-ico">⏱</span>${longest}</div>
+      <div class="record"><span class="rec-ico">✦</span>${bestDay}</div>
+      <div class="record"><span class="rec-ico">☾</span>${bestMonth}</div>
+      <div class="record">${fourthRecord}</div>
+    </section>
+
+    <section class="share-card">
+      ${snowcapMarkup('small')}
+      <div class="postcard-mini">
+        <div class="pm-brand">ДентПульс</div>
+        <div class="pm-year">${year}</div>
+        <div class="pm-line"></div>
+        <div class="pm-val">${hoursBig} ч<span>отработано</span></div>
+        <div class="pm-val">${incomeBig} ${esc(state.settings.currency)}<span>доход</span></div>
+      </div>
+      <div class="share-text">
+        <div class="share-title">Открытка с итогами</div>
+        <div class="share-sub">Поделись своими цифрами года — без фамилий пациентов.</div>
+      </div>
+    </section>
+    <div class="share-btns">
+      <button class="share-main" data-act="share-year"><svg class="ic"><use href="#i-share"></use></svg>Поделиться открыткой</button>
+      <button class="share-alt" data-act="download-year" aria-label="Скачать открытку"><svg class="ic"><use href="#i-download"></use></svg></button>
+    </div>
+    <p class="privacy">На открытке только твои цифры и имя. Фамилии пациентов и данные снимков не попадают в картинку.</p>
+    <div class="year-end"><span>❄</span> С наступающим Новым годом! <span>❄</span></div>
+  </div>`;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawPostcardMascot(ctx, x, y, scale) {
+  const path = (d, fill, stroke = null, width = 1.5, opacity = 1) => {
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    const p = new Path2D(d);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(p); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke(p); }
+    ctx.restore();
+  };
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  path('M21 27c-4 6-4 16-2 24 2 9 4 15 8 15 4 0 4-12 8-12s4 12 8 12c4 0 6-6 8-15 2-8 2-18-2-24-5-5-23-5-28 0z', '#f5fbff');
+  path('M21 27c-4 6-4 16-2 24 2 9 4 15 8 15', null, '#d6eafc', 1.5);
+  path('M19 24C20 10 36 5 45 10c6 3 8 9 6 17z', '#ee5366');
+  path('M43 12c5 1 8 5 8 11', null, '#c9364d', 1.6, .7);
+  path('M17 24c11-5 24-5 35 1l-1 7c-11-5-22-5-33-1z', '#fff', '#dcecfc', 1.2);
+  path('M50 4a6 6 0 1 1-0.1 12a6 6 0 1 1 0.1-12z', '#fff', '#dcecfc', 1.2);
+  ctx.fillStyle = '#1b2a44';
+  for (const [cx, cy, r] of [[28, 40, 1.9], [39, 40, 1.9], [25.5, 43, 2], [41.5, 43, 2]]) {
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+  }
+  path('M29.5 46.5Q33.5 50 37.5 46.5', null, '#1b2a44', 1.8);
+  ctx.restore();
+}
+
+function yearPostcardCanvas(year) {
+  const stats = yearStats(year);
+  const name = (state.settings.userName || '').trim() || 'Мой год';
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080;
+  canvas.height = 1440;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const bg = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  bg.addColorStop(0, '#15365b');
+  bg.addColorStop(.42, '#17284c');
+  bg.addColorStop(.77, '#2b1d50');
+  bg.addColorStop(1, '#382356');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const glow = (x, y, r, color) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  glow(920, 80, 420, 'rgba(152,234,255,.5)');
+  glow(-20, 1300, 380, 'rgba(114,91,255,.35)');
+  ctx.fillStyle = 'rgba(226,247,255,.12)';
+  ctx.font = '340px Manrope, sans-serif';
+  ctx.fillText('❄', 760, 470);
+  ctx.font = '120px Manrope, sans-serif';
+  ctx.fillText('❄', 55, 1130);
+
+  // brand
+  const markGradient = ctx.createLinearGradient(86, 100, 164, 166);
+  markGradient.addColorStop(0, '#9feaff');
+  markGradient.addColorStop(1, '#bea9ff');
+  roundRectPath(ctx, 86, 100, 72, 72, 22);
+  ctx.fillStyle = markGradient;
+  ctx.fill();
+  ctx.save();
+  ctx.translate(102, 112);
+  ctx.scale(1.85, 1.85);
+  ctx.fillStyle = '#061b33';
+  ctx.fill(new Path2D('M12 3.2c-2.1 0-3 .9-4.6.9-1.1 0-2 .5-2.6 1.4-.9 1.3-.8 3.2-.5 5.1.2 1.4.5 2.6.8 3.9.3 1.2.5 2.6.9 3.7.3.9.7 1.7 1.4 1.7.8 0 1.2-.9 1.6-2.2.4-1.3.7-2.7 1.5-2.7s1.1 1.4 1.5 2.7c.4 1.3.8 2.2 1.6 2.2.7 0 1.1-.8 1.4-1.7.4-1.1.6-2.5.9-3.7.3-1.3.6-2.5.8-3.9.3-1.9.4-3.8-.5-5.1-.6-.9-1.5-1.4-2.6-1.4-1.6 0-2.5-.9-4.6-.9z'));
+  ctx.restore();
+  ctx.fillStyle = '#f2fbff';
+  ctx.font = '800 38px Manrope, sans-serif';
+  ctx.fillText('ДентПульс', 176, 149);
+  ctx.fillStyle = '#b8dcef';
+  ctx.font = '800 24px Manrope, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('ИТОГИ ГОДА', 994, 145);
+  ctx.textAlign = 'left';
+
+  // title
+  ctx.fillStyle = '#f6fdff';
+  ctx.font = '800 212px Manrope, sans-serif';
+  ctx.fillText(String(year), 82, 440);
+  ctx.fillStyle = '#9fc6df';
+  ctx.font = '800 28px Manrope, sans-serif';
+  ctx.fillText('МОЙ ГОД В ЦИФРАХ', 90, 512);
+  ctx.fillStyle = '#eaf8ff';
+  ctx.font = '800 38px Manrope, sans-serif';
+  ctx.fillText(name, 90, 570);
+
+  // quote
+  ctx.fillStyle = '#c5e3f8';
+  ctx.font = '700 36px Manrope, sans-serif';
+  ctx.fillText('Спасибо, что этот год был с тобой ❄', 90, 700);
+
+  // mascot
+  drawPostcardMascot(ctx, 790, 205, 3.5);
+
+  // divider
+  ctx.strokeStyle = 'rgba(224,245,255,.2)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(86, 835); ctx.lineTo(994, 835); ctx.stroke();
+
+  const fitFont = (text, weight, size, maxWidth, family = 'Manrope, sans-serif') => {
+    let s = size;
+    do { ctx.font = `${weight} ${s}px ${family}`; s -= 2; } while (ctx.measureText(text).width > maxWidth && s > 28);
+    return ctx.font;
+  };
+  const currency = state.settings.currency || '₽';
+  ctx.fillStyle = '#a3c5dd';
+  ctx.font = '800 26px Manrope, sans-serif';
+  ctx.fillText('ОТРАБОТАНО', 90, 910);
+  ctx.fillText('ДОХОД', 580, 910);
+
+  const hoursText = `${nf.format(Math.round(stats.hours))} ч`;
+  const incomeText = `${nf.format(Math.round(stats.totalMoney))} ${currency}`;
+  ctx.fillStyle = '#f7fdff';
+  fitFont(hoursText, 800, 92, 430);
+  ctx.fillText(hoursText, 86, 1010);
+  fitFont(incomeText, 800, 92, 420);
+  ctx.fillText(incomeText, 576, 1010);
+
+  // chips
+  const chips = [`${stats.shiftCount} ${shiftsWord(stats.shiftCount)}`, `${stats.shotCount} ${shotsWord(stats.shotCount)}`, ...(isTech() ? [`${stats.orderCount} ${ordersWord(stats.orderCount)}`, `${stats.selfMadeCount} сделано самостоятельно`] : [])];
+  let cx = 90;
+  let cy = 1080;
+  ctx.font = '700 27px Manrope, sans-serif';
+  for (const chip of chips) {
+    const tw = ctx.measureText(chip).width;
+    const w = tw + 44;
+    if (cx + w > 994) { cx = 90; cy += 62; }
+    roundRectPath(ctx, cx, cy - 33, w, 46, 23);
+    ctx.fillStyle = 'rgba(209,238,255,.09)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(216,241,255,.22)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#e7f8ff';
+    ctx.font = '700 27px Manrope, sans-serif';
+    ctx.fillText(chip, cx + 22, cy);
+    cx += w + 14;
+  }
+
+  // footer
+  ctx.strokeStyle = 'rgba(224,245,255,.14)';
+  ctx.beginPath(); ctx.moveTo(86, 1288); ctx.lineTo(994, 1288); ctx.stroke();
+  ctx.fillStyle = '#a7c8df';
+  ctx.font = '700 28px Manrope, sans-serif';
+  ctx.fillText('С наступающим Новым годом!', 90, 1352);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#e7f8ff';
+  ctx.font = '800 30px Manrope, sans-serif';
+  ctx.fillText(`❄ ${year}`, 992, 1352);
+  ctx.textAlign = 'left';
+
+  return canvas;
+}
+
+function yearPostcardBlob(year) {
+  const canvas = yearPostcardCanvas(year);
+  if (!canvas) return Promise.resolve(null);
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadYearPostcard(year) {
+  try {
+    const blob = await yearPostcardBlob(year);
+    if (!blob) throw new Error('no blob');
+    downloadBlob(blob, `dentpulse-itogi-${year}.png`);
+    toast('Открытка сохранена');
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось сохранить открытку', 'err');
+  }
+}
+
+async function shareYearPostcard(year) {
+  try {
+    const blob = await yearPostcardBlob(year);
+    if (!blob) throw new Error('no blob');
+    const file = new File([blob], `dentpulse-itogi-${year}.png`, { type: 'image/png' });
+    if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: `Итоги ${year} — ДентПульс`, text: 'Мой год в цифрах' });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        console.warn('share:', err);
+      }
+    }
+    downloadBlob(blob, `dentpulse-itogi-${year}.png`);
+    toast('Открытка сохранена');
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось сделать открытку', 'err');
+  }
+}
+
 /* ---------- экран: настройки ---------- */
 
 function renderSettings() {
@@ -1506,6 +2003,13 @@ function renderSettings() {
         ${swatch('coral', '#ff9a72', '#ff6fae', st.accent)}
         ${swatch('sky', '#5fd2ff', '#7c8cff', st.accent)}
       </div>
+      <p class="hint" style="margin:14px 0 8px">Зимнее оформление</p>
+      <div class="seg">
+        <button class="${(st.winterMode || 'auto') === 'auto' ? 'is-active' : ''}" data-act="set-winter" data-mode="auto">Авто</button>
+        <button class="${st.winterMode === 'on' ? 'is-active' : ''}" data-act="set-winter" data-mode="on">Включено</button>
+        <button class="${st.winterMode === 'off' ? 'is-active' : ''}" data-act="set-winter" data-mode="off">Выключено</button>
+      </div>
+      <p class="hint" style="margin-top:6px">Авто — с 1 декабря по 15 января. Снег на плитках, зуб в шапке и зимние акценты.</p>
     </section>
 
     ${isTech() ? `<section class="panel set-card">
@@ -1543,7 +2047,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.4<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.5<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }
@@ -2513,6 +3017,29 @@ document.addEventListener('click', (e) => {
       window.scrollTo(0, 0);
       break;
 
+    case 'open-year':
+      closeModal();
+      ui.view = 'year';
+      render(true);
+      syncHash();
+      window.scrollTo(0, 0);
+      break;
+
+    case 'year-back':
+      ui.view = 'overview';
+      render(true);
+      syncHash();
+      window.scrollTo(0, 0);
+      break;
+
+    case 'share-year':
+      shareYearPostcard(new Date().getFullYear());
+      break;
+
+    case 'download-year':
+      downloadYearPostcard(new Date().getFullYear());
+      break;
+
     case 'month-prev':
       shiftMonth(-1);
       render(true);
@@ -2548,6 +3075,16 @@ document.addEventListener('click', (e) => {
       save();
       render();
       break;
+
+    case 'set-winter': {
+      const mode = ['auto', 'on', 'off'].includes(el.dataset.mode) ? el.dataset.mode : 'auto';
+      state.settings.winterMode = mode;
+      applyTheme();
+      save();
+      render();
+      toast(mode === 'off' ? 'Зимнее оформление выключено' : 'Зимнее оформление обновлено');
+      break;
+    }
 
     case 'start-shift':
       startShiftAt(new Date());
@@ -3002,6 +3539,7 @@ const VIEWS = {
   shots: renderShots,
   templates: renderTemplates,
   report: renderReport,
+  year: renderYear,
   settings: renderSettings,
 };
 

@@ -14,9 +14,28 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
-<link rel="stylesheet" href="styles.css?v=5">
+<link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
+
+<div class="winter-snow" aria-hidden="true">
+  <i style="--x:5%; --s:3px; --o:.5; --dur:16s; --d:-4s; --drift:20px"></i>
+  <i style="--x:12%; --s:2px; --o:.4; --dur:22s; --d:-11s; --drift:-16px"></i>
+  <i style="--x:19%; --s:4px; --o:.32; --dur:19s; --d:-2s; --drift:24px"></i>
+  <i style="--x:26%; --s:2px; --o:.45; --dur:25s; --d:-17s; --drift:-11px"></i>
+  <i style="--x:34%; --s:3px; --o:.4; --dur:20s; --d:-7s; --drift:15px"></i>
+  <i style="--x:42%; --s:2px; --o:.32; --dur:28s; --d:-13s; --drift:-20px"></i>
+  <i style="--x:51%; --s:4px; --o:.3; --dur:23s; --d:-16s; --drift:18px"></i>
+  <i style="--x:58%; --s:2px; --o:.5; --dur:17s; --d:-9s; --drift:-14px"></i>
+  <i style="--x:66%; --s:3px; --o:.42; --dur:21s; --d:-3s; --drift:20px"></i>
+  <i style="--x:73%; --s:2px; --o:.38; --dur:27s; --d:-19s; --drift:-18px"></i>
+  <i style="--x:80%; --s:4px; --o:.28; --dur:24s; --d:-8s; --drift:12px"></i>
+  <i style="--x:87%; --s:2px; --o:.48; --dur:18s; --d:-14s; --drift:-12px"></i>
+  <i style="--x:94%; --s:3px; --o:.36; --dur:26s; --d:-5s; --drift:16px"></i>
+  <i class="star" style="--x:9%; --s:9px; --o:.42; --dur:29s; --d:-19s; --drift:20px">❄</i>
+  <i class="star" style="--x:46%; --s:11px; --o:.33; --dur:34s; --d:-12s; --drift:-14px">❄</i>
+  <i class="star" style="--x:78%; --s:8px; --o:.4; --dur:31s; --d:-24s; --drift:14px">❄</i>
+</div>
 
 <svg class="sprite" aria-hidden="true" focusable="false">
   <defs>
@@ -28,6 +47,17 @@
       <stop offset="0" style="stop-color:var(--accent)"></stop>
       <stop offset="1" style="stop-color:var(--accent-2)"></stop>
     </linearGradient>
+    <linearGradient id="snowShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".55" stop-color="#f4fbff"/>
+      <stop offset="1" stop-color="#cfeaff"/>
+    </linearGradient>
+    <symbol id="snowdrift" viewBox="0 0 320 22" preserveAspectRatio="xMidYMin meet">
+      <path d="M0 22 C0 15 3 10 12 9 C17 3 27 1 35 7 C41 4 48 5 55 9 C62 2 73 0 84 6 C91 3 99 4 107 9 C116 2 130 2 141 8 C150 4 160 5 169 10 C178 7 189 8 196 14 C199 17 198 22 194 22 Z" fill="url(#snowShade)"/>
+      <path d="M216 22 C215 17 220 14 225 15 C229 11 236 12 240 17 L244 22 Z" fill="url(#snowShade)"/>
+      <path d="M268 22 C265 16 271 11 278 11 C282 5 292 4 298 9 C305 6 314 9 316 15 C318 17 320 20 320 22 Z" fill="url(#snowShade)"/>
+      <path d="M12 12 C19 8 28 8 35 12 M63 10 C72 6 82 6 90 10 M116 11 C128 7 140 7 150 11 M273 14 C281 10 290 10 297 13" fill="none" stroke="#ffffff" stroke-width="1.4" opacity=".8" stroke-linecap="round"/>
+    </symbol>
   </defs>
 
   <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -199,6 +229,6 @@
 
 <noscript><p style="padding:24px;font-family:sans-serif">Для работы приложения нужен включённый JavaScript.</p></noscript>
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>
