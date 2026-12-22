@@ -1,5 +1,9 @@
 'use strict';
 
+/* Версия определяется папкой: /assistant/ — только ассистент, корень — ассистент + техник.
+   У версий разные ключи localStorage, чтобы данные не смешивались на одном устройстве. */
+const BUILD_MODE = /\/assistant(\/|$)/.test(location.pathname) ? 'assistant' : 'full';
+
 /* ============================================================
    ДентПульс — учёт смен, снимков и зуботехнических шаблонов
    Vanilla JS · localStorage · iPhone-first PWA
@@ -146,7 +150,7 @@ function greeting() {
 
 /* ---------- состояние ---------- */
 
-const STORAGE_KEY = 'dentpulse.v1';
+const STORAGE_KEY = BUILD_MODE === 'assistant' ? 'dentpulse.assistant.v1' : 'dentpulse.v1';
 
 const DEFAULT_PRESETS = [
   { id: 'p1', name: 'Хирургический шаблон', price: 1500 },
@@ -170,7 +174,7 @@ function defaultSettings() {
     role: 'assistant',
     usualStart: '09:00',
     presets: DEFAULT_PRESETS.map((p) => ({ ...p })),
-    onboarded: false,
+    onboarded: BUILD_MODE === 'assistant',
   };
 }
 
@@ -195,6 +199,10 @@ function normalizeState(raw) {
   // Старые установки (без роли) принадлежат технику — шаблоны остаются видимыми.
   if (!rawSettings.role) next.settings.role = 'both';
   if (!['assistant', 'both'].includes(next.settings.role)) next.settings.role = 'assistant';
+  if (BUILD_MODE === 'assistant') {
+    next.settings.role = 'assistant';
+    next.settings.onboarded = true;
+  }
   next.settings.hourlyRate = Math.max(0, Number(next.settings.hourlyRate) || 0);
   next.settings.priceKlt = Math.max(0, Number(next.settings.priceKlt) || 0);
   next.settings.priceRvg = Math.max(0, Number(next.settings.priceRvg) || 0);
@@ -300,7 +308,7 @@ const ui = {
   reportTo: endOfMonth(currentYm()),
 };
 
-const isTech = () => state.settings.role === 'both';
+const isTech = () => BUILD_MODE !== 'assistant' && state.settings.role === 'both';
 
 function save() {
   if (demoMode) return;
@@ -1940,7 +1948,7 @@ function renderSettings() {
     <div>
       <p class="eyebrow">Личные параметры</p>
       <h1>Настройки</h1>
-      <p class="page-sub">Роль, ставки, отчёты, оформление и копии</p>
+      <p class="page-sub">${BUILD_MODE === 'assistant' ? 'Имя, ставки, отчёты, оформление и копии' : 'Роль, ставки, отчёты, оформление и копии'}</p>
     </div>
   </header>
 
@@ -1954,11 +1962,15 @@ function renderSettings() {
           <label for="setName">Как вас зовут</label>
           <input id="setName" name="userName" value="${esc(st.userName)}" placeholder="Имя для приветствия" maxlength="30" autocomplete="given-name">
         </div>
-        <div class="field span-2">
+        ${BUILD_MODE === 'assistant' ? `<div class="field span-2">
+          <label>Версия</label>
+          <span class="assistant-badge">Ассистент</span>
+          <p class="hint">Смены, снимки, отчёты и итоги года. Шаблоны и заказы есть только в версии «Ассистент + техник».</p>
+        </div>` : `<div class="field span-2">
           <label>Роль</label>
           ${rolePicker(st.role)}
           <p class="hint">Ассистент: смены, снимки, отчёты. «Ассистент + техник»: ещё шаблоны и заказы. Заказы сохраняются при смене роли.</p>
-        </div>
+        </div>`}
         <div class="field">
           <label for="setRate">Ставка за час</label>
           <div class="unit"><input id="setRate" name="hourlyRate" type="number" min="0" step="10" inputmode="decimal" value="${st.hourlyRate}"><span>${esc(st.currency)}</span></div>
@@ -2049,7 +2061,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.7<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.8 · ${BUILD_MODE === 'assistant' ? 'Ассистент' : 'Ассистент + техник'}<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }
@@ -2916,7 +2928,7 @@ document.addEventListener('submit', (e) => {
     st.goalHours = Math.max(1, num(fd.get('goalHours'), 160));
     st.goalMoney = Math.max(0, num(fd.get('goalMoney')));
     st.usualStart = normTime(fd.get('usualStart'), st.usualStart || '09:00');
-    st.role = String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant';
+    st.role = BUILD_MODE === 'assistant' ? 'assistant' : (String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant');
     save();
     if (!canView(ui.view)) ui.view = 'overview';
     render();
@@ -2944,7 +2956,7 @@ document.addEventListener('submit', (e) => {
     st.hourlyRate = Math.max(0, num(fd.get('hourlyRate'), st.hourlyRate));
     st.priceKlt = Math.max(0, num(fd.get('priceKlt'), st.priceKlt));
     st.priceRvg = Math.max(0, num(fd.get('priceRvg'), st.priceRvg));
-    st.role = String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant';
+    st.role = BUILD_MODE === 'assistant' ? 'assistant' : (String(fd.get('role') || 'assistant') === 'both' ? 'both' : 'assistant');
     st.onboarded = true;
     save();
     closeModal();
@@ -3574,7 +3586,7 @@ setInterval(() => {
 }, 30000);
 registerSW();
 
-if (!demoMode && !state.settings.onboarded) {
+if (!demoMode && BUILD_MODE !== 'assistant' && !state.settings.onboarded) {
   setTimeout(openOnboarding, 350);
 }
 

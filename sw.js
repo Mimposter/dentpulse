@@ -1,12 +1,13 @@
 /* ДентПульс — service worker
    Кэширует оболочку приложения, чтобы оно работало без интернета. */
 
-const CACHE = 'dentpulse-v8';
+const CACHE_PREFIX = 'dentpulse-v';
+const CACHE = `${CACHE_PREFIX}9`;
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=8',
-  './app.js?v=8',
+  './styles.css?v=9',
+  './app.js?v=9',
   './manifest.webmanifest',
   './fonts/manrope-cyr.woff2',
   './fonts/manrope-lat.woff2',
@@ -26,7 +27,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

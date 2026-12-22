@@ -1,0 +1,74 @@
+{
+  "name": "ДентПульс Ассистент — смены, снимки",
+  "short_name": "ДентПульс Ас.",
+  "description": "ДентПульс для ассистента стоматолога: смены, снимки и отчёты.",
+  "lang": "ru",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#060910",
+  "theme_color": "#060910",
+  "categories": [
+    "productivity",
+    "medical",
+    "finance"
+  ],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Новый снимок",
+      "short_name": "Снимок",
+      "url": "./index.html#shots",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Начать смену",
+      "short_name": "Смена",
+      "url": "./index.html#shift",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Отчёт за период",
+      "short_name": "Отчёт",
+      "url": "./index.html#report",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

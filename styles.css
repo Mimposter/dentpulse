@@ -2172,6 +2172,19 @@ body[data-view='year'] .main {
 }
 body[data-view='year'] .view { padding-top: 0; }
 
+.assistant-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .year-view { position: relative; z-index: 1; width: 100%; max-width: 390px; margin: 0 auto; padding: 0; }
 .year-view .year-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .year-back {
