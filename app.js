@@ -788,14 +788,16 @@ function renderOverview() {
   const winter = winterActive();
   const yearNow = new Date().getFullYear();
   const eyebrow = `<p class="eyebrow"><span class="dot-live ${!a ? 'is-idle' : paused ? 'is-paused' : ''}"></span>${a ? (paused ? 'Перерыв' : 'Смена идёт') : 'Смена не начата'} · ${dateLabel(todayISO())}</p>`;
-  const titleTail = winter ? `<span class="tooth-mascot">${santaToothSvg()}</span>` : '<span class="wave">👋</span>';
 
   return `
   ${winter ? `<div class="snow-tile snow-tile-hero">${snowcapMarkup('hero')}` : ''}
   <section class="hero panel">
     <div class="hero-copy">
-      ${winter ? `<div class="winter-meta">${eyebrow}${winterCountdown()}</div>` : eyebrow}
-      <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} ${titleTail}</h1>
+      <div class="hero-top">
+        ${winter ? `<div class="winter-meta">${eyebrow}${winterCountdown()}</div>` : eyebrow}
+        ${winter ? `<span class="tooth-mascot hero-mascot">${santaToothSvg()}</span>` : ''}
+      </div>
+      <h1 class="hero-title">${greeting()}${name ? `, ${esc(name)}` : ''} <span class="wave">👋</span></h1>
       <p class="hero-sub">${heroSub()}</p>
       <div class="hero-actions ${a ? '' : 'hero-actions-start'}">
         ${a ? `
@@ -2047,7 +2049,7 @@ function renderSettings() {
       <div class="install-steps" style="padding-left:18px">
         <p style="font-size:12px;color:var(--muted);line-height:1.6">«Смена» считает часы по таймеру или вручную, «Снимки» — количество КЛКТ и РВГ с фамилиями пациентов, «Отчёт» собирает дни периода в текстовый файл.${isTech() ? ' «Шаблоны» — заказы на печать с оплатой.' : ''}</p>
       </div>
-      <div class="about"><b>ДентПульс</b> · версия 1.5<br>Сделано для ассистента стоматолога</div>
+      <div class="about"><b>ДентПульс</b> · версия 1.6<br>Сделано для ассистента стоматолога</div>
     </section>
   </div>`;
 }

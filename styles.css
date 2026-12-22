@@ -2025,6 +2025,9 @@ body[data-view='year'] .winter-snow { display: block; }
 }
 
 .winter-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; }
+.hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; max-width: 560px; }
+.hero-top .winter-meta { flex: 1; min-width: 0; }
+.hero-mascot { width: 44px; height: 48px; margin: 0; vertical-align: 0; flex: none; }
 .winter-count {
   display: inline-flex;
   align-items: center;
