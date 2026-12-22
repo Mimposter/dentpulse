@@ -32,9 +32,9 @@
   --panel-solid: #0d1424;
   --line: rgba(255, 255, 255, 0.085);
   --line-2: rgba(255, 255, 255, 0.16);
-  --ink: #eef3ff;
-  --muted: #94a1c0;
-  --muted-2: #6d7a99;
+  --ink: #f2f6ff;
+  --muted: #b0c0dc;
+  --muted-2: #94a6c4;
   --good: #46e0a6;
   --warn: #ffc46b;
   --bad: #ff8296;
@@ -61,12 +61,12 @@ html[data-theme='light'] {
   --line: rgba(13, 30, 62, 0.09);
   --line-2: rgba(13, 30, 62, 0.18);
   --ink: #0d1730;
-  --muted: #5c6b8c;
-  --muted-2: #8491ad;
-  --good: #0f9d6b;
-  --warn: #b4700d;
-  --bad: #d6405c;
-  --sky: #0c84c4;
+  --muted: #4d5d7d;
+  --muted-2: #58698a;
+  --good: #096f4a;
+  --warn: #8a5600;
+  --bad: #b52b45;
+  --sky: #0a6f9f;
   --shadow: 0 24px 50px -28px rgba(21, 42, 84, 0.55), 0 2px 8px rgba(21, 42, 84, 0.06);
   --shadow-soft: 0 12px 26px -18px rgba(21, 42, 84, 0.4);
 }
@@ -777,7 +777,8 @@ html[data-theme='light'] .donut::after { box-shadow: inset 0 2px 10px rgba(20, 4
 .cal-day { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
 .cal-money { font-size: 7.5px; font-weight: 800; opacity: 0.75; line-height: 1; letter-spacing: -0.02em; }
 .cal-cell.is-empty { background: transparent; cursor: default; pointer-events: none; }
-.cal-cell.is-future { opacity: 0.35; }
+.cal-cell.is-future { opacity: 1; }
+.cal-cell.is-future .cal-day { color: var(--muted-2); }
 .cal-cell.is-today { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 16px -4px var(--accent); }
 .cal-cell.is-today .cal-day { color: var(--accent-text); }
 .cal-cell[data-lvl='4'].is-today .cal-day { color: #06231f; }
@@ -1974,8 +1975,8 @@ html[data-winter='1'][data-theme='dark'] {
   --panel-solid: #0b172b;
   --line: rgba(207, 233, 255, 0.11);
   --line-2: rgba(215, 238, 255, 0.2);
-  --muted: #91a6c7;
-  --muted-2: #6f85a6;
+  --muted: #b6c8e4;
+  --muted-2: #9cb0ce;
   --snow-color: #e9f8ff;
 }
 html[data-winter='1'][data-theme='dark'] body::before {
@@ -1988,7 +1989,7 @@ html[data-winter='1'][data-theme='dark'] body::before {
 html[data-winter='1'][data-theme='light'] {
   --accent: #0a8fc4;
   --accent-2: #7b5cf0;
-  --accent-text: #086f9c;
+  --accent-text: #075f84;
   --accent-ink: #062c40;
   --snow-color: #84b5d4;
 }
@@ -2141,13 +2142,20 @@ html[data-winter='1'][data-theme='light'] .winter-count i { color: #0c7ca7; }
    Экран «Итоги года»
    ============================================================ */
 
-body[data-view='year'] {
+html body[data-view='year'] {
   background: #07101e;
   color: #eef5ff;
   color-scheme: dark;
+  --ink: #eef5ff;
+  --muted: #a9bfdd;
+  --muted-2: #8ea6c6;
+  --accent: #8fe6ff;
+  --accent-2: #b9a8ff;
+  --accent-text: #a9ecff;
+  --accent-ink: #061b33;
   --snow-color: #e9f8ff;
 }
-body[data-view='year']::before {
+html body[data-view='year']::before {
   background:
     radial-gradient(900px 620px at 5% -10%, rgba(117, 206, 255, 0.18), transparent 62%),
     radial-gradient(820px 560px at 104% 2%, rgba(163, 140, 255, 0.16), transparent 58%),
